@@ -26,7 +26,6 @@
 - Follow the [BlueStyle](https://github.com/JuliaDiff/BlueStyle) convention (4-space indentation, `snake_case` functions/variables, `CamelCase` types/modules, `SCREAMING_SNAKE_CASE` constants) for new code, but **preserve existing exported names and signatures** (e.g., `Cart_InitialState`, `TwoBody_OplIn`, `Numerical_OplIn`, `build_*`, and leading-`_` internal helpers) unless explicitly asked to change the API.
 - Keep functions small, pure, and composable; prefer multiple dispatch over large `if/else` chains or type-checking branches.
 - Add concise docstrings (using `"""`) for all exported functions and public structs, including units, coordinate frames, and input/output types where applicable.
-- Locally defined vector helpers (`cross`, `dot`, `norm` in `src/Utils.jl`) are a byproduct of keeping dependencies minimal before adopting the full `LinearAlgebra` stdlib. Prefer `LinearAlgebra` in new code, and avoid opportunistically refactoring existing calls unless requested.
 - Keep experimental scripts out of `src/`.
 
 ## Performance & Numerical Discipline
