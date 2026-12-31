@@ -6,9 +6,9 @@ abstract type InitialState end
 abstract type OplOut end
 
 export Cart_InitialState
-struct Cart_InitialState <: InitialState
-    state::SVector{6, Float64}
-    epoch::JulianDate
+struct Cart_InitialState{T <: Real, J <: JulianDate} <: InitialState
+    state::SVector{6, T}
+    epoch::J
     frame::Symbol
 end
 
@@ -182,10 +182,10 @@ Builds a NumericalOptions object for the given key word options.
 * `use_solar_radiation_pressure=false`: If true, utilize `area`, `mass`, and `coefficient_of_radiation`
 * `use_drag::Bool=false`: If true, utilize `area`, `mass`, and `coefficient_of_drag`
 * `use_thrust::Bool=false`: Not currently implemented.
-* `area::Float64=1.0`: Average area presented to solar flux and/or drag, in m²
-* `mass:Float64=1000.0`: Mass of the spacecraft, in kg
-* `coefficient_of_radiation::Float64=1.0`: C_R term
-* `coefficient_of_drag::Float64=1.0`: C_D term
+* `area::Real=1.0`: Average area presented to solar flux and/or drag, in m²
+* `mass::Real=1000.0`: Mass of the spacecraft, in kg
+* `coefficient_of_radiation::Real=1.0`: C_R term
+* `coefficient_of_drag::Real=1.0`: C_D term
 * `degree::Int=20`: Maximum degree of the geopotential model, up to 200
 * `order::Int=20`: Maximum order of the geopotential model, up to 200
 
@@ -197,10 +197,10 @@ function build_numerical_options(;
     use_solar_radiation_pressure::Bool = false,
     use_drag::Bool = false,
     use_thrust::Bool = false,
-    area::Float64 = 1.0,
-    mass::Float64 = 1000.0,
-    coefficient_of_radiation::Float64 = 1.0,
-    coefficient_of_drag::Float64 = 2.2,
+    area::Real = 1.0,
+    mass::Real = 1000.0,
+    coefficient_of_radiation::Real = 1.0,
+    coefficient_of_drag::Real = 2.2,
     degree::Int = 20,
     order::Int = 20,
 )
