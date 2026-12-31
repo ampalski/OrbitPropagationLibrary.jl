@@ -1,25 +1,44 @@
 # Project Context & Guidelines (Julia)
 
 ## Environment & Execution
-- Always activate the local project environment (`--project=.`) when invoking Julia from the shell.
-- **Never run `Pkg.test()`** for iterative development—it spawns a fresh process and pays full precompilation overhead. Instead, run individual test files via `include("test/*.jl")` (or `include("test/runtests.jl")` for the full suite) in a persistent/Revise-enabled session or with `julia --project=. -e 'using Pkg; ...'` only when necessary.
-- **Do not add or modify dependencies** in `Project.toml` / `Manifest.toml` without explicit approval. Prefer existing dependencies and `Base` / `LinearAlgebra` stdlibs.
+- This package targets **Julia 1.13** and uses a Pkg workspace (`[workspace] projects = ["test"]` in `Project.toml`).
+- Activate `--project=.` when running package code from the shell, and **`--project=test`** when running tests or benchmarks (`Test`, `Aqua`, and `BenchmarkTools` live in `test/Project.toml`, not the root `Project.toml`).
+- **Never run `Pkg.test()`** for iterative development—it spawns a fresh process and pays full precompilation overhead. Instead, run the full suite with `julia --project=test test/runtests.jl`, or run individual test files in a persistent/Revise-enabled `--project=test` session. Note that `test/Propagations/Numerical.jl` and `test/Extras/aqua.jl` rely on `test/runtests.jl` for their `using` statements, so load `OrbitPropagationLibrary`, `OrbitPropagationLibrarySOFA`, `Test` (and `Aqua` if needed) before calling `include(...)` on them directly.
+- **Do not add or modify dependencies** in `Project.toml` or `test/Project.toml`, and **do not modify `Manifest.toml` directly**, without explicit approval. Prefer existing dependencies and `Base` / `LinearAlgebra` stdlibs.
+
+## Codebase Overview
+- **Companion & core dependencies:**
+  - `OrbitPropagationLibrarySOFA`: `JulianDate` / `JDate`, `datevec2jdate`, `convert_jd`, `convert_state`, `convert_posvel`, and IAU-76/FK5 frame rotation matrices (`mod2j200076_matrix`, `tod2mod76_matrix`, `pef2tod76_matrix`, `itrf2pef76_matrix`).
+  - `OrbitPropagationLibraryNRLMSIS`: atmospheric density via `getDensity(jd, lat, lon, alt)`.
+  - Ecosystem & stdlib packages: `DifferentialEquations` (`ODEProblem`, `solve`, `Tsit5()`), `StaticArrays`, `DataFrames`, `LinearAlgebra`, `SparseArrays`.
+- **Source layout (`src/`):**
+  - `OrbitPropagationLibrary.jl`: module root, physical constants (`μ`, `μMOON`, `μSUN`, `AU`, `REarth`, `RSun`, `ω_earth`, `e_earth`), and index constants (`pos_inds`, `vel_inds`).
+  - `TypeDefs.jl`: abstract hierarchy (`OplIn`, `InitialState`, `OplOut`), concrete structs, `validFrames` / `validOutputs`, and `build_*` constructors.
+  - `Propagation.jl`: exported `propagate` entry points (`TwoBody_OplIn`, `Numerical_OplIn`); includes `UnivKepler.jl`, `Accelerations.jl`, and `Outputs.jl`.
+  - `Accelerations.jl`: ODE RHS `force_model(x, p, t)`, EGM2008 non-spherical gravity (`_nonsph_accel`), Sun/Moon ephemerides (Montenbruck & Gill), SRP (`_srpaccel`), and atmospheric drag.
+  - `UnivKepler.jl`: exported `universalkepler` two-body solver and Stumpff functions (`_findc2c3`).
+  - `OrbitalElements.jl`: anomaly conversions and `_state_to_classical`.
+  - `Outputs.jl`: `_constructoutput` assembling the returned `DataFrame`.
+  - `Utils.jl`: angle wrapping, `Rx`, `_shadowfraction`, `lla`, and local vector helpers.
+  - `EGM2008_200.jl`: **40,606-line data file** defining sparse normalized EGM2008 gravity coefficients (`NormGravityModel_C`, `NormGravityModel_S`). **Do not read the full file into context, auto-format it, or edit it directly.**
 
 ## Code Style & Architecture
-- Follow the [BlueStyle](https://github.com/JuliaDiff/BlueStyle) convention (4-space indentation, `snake_case` functions/variables, `CamelCase` types/modules, `SCREAMING_SNAKE_CASE` constants).
+- Follow the [BlueStyle](https://github.com/JuliaDiff/BlueStyle) convention (4-space indentation, `snake_case` functions/variables, `CamelCase` types/modules, `SCREAMING_SNAKE_CASE` constants) for new code, but **preserve existing exported names and signatures** (e.g., `Cart_InitialState`, `TwoBody_OplIn`, `Numerical_OplIn`, `build_*`, and leading-`_` internal helpers) unless explicitly asked to change the API.
 - Keep functions small, pure, and composable; prefer multiple dispatch over large `if/else` chains or type-checking branches.
 - Add concise docstrings (using `"""`) for all exported functions and public structs, including units, coordinate frames, and input/output types where applicable.
-- Do not modify `Manifest.toml` directly. Keep experimental scripts out of `src/`.
+- Locally defined vector helpers (`cross`, `dot`, `norm` in `src/Utils.jl`) are a byproduct of keeping dependencies minimal before adopting the full `LinearAlgebra` stdlib. Prefer `LinearAlgebra` in new code, and avoid opportunistically refactoring existing calls unless requested.
+- Keep experimental scripts out of `src/`.
 
 ## Performance & Numerical Discipline
 - **Type stability:** Write functions that are type-stable (avoid abstractly typed struct fields, untyped globals, or containers like `Vector{Any}`). Verify hot paths with `@code_warntype` when relevant.
 - **Allocations:** Avoid unnecessary allocations inside tight loops or ODE right-hand sides. Use in-place mutating variants (`f!`) for large arrays, and prefer `StaticArrays` (`SVector`/`SMatrix`) or tuples for small fixed-size state vectors (e.g., 3D position/velocity).
-- **Automatic Differentiation (`ForwardDiff.jl`):** Do not overly constrain function signatures to `Float64` (e.g., use `Real` or leave numeric types parameterized) so `Dual` numbers propagate cleanly. Avoid allocating `zeros(Float64, ...)` when you mean `zeros(T, ...)` or `similar(...)`.
+- **Automatic Differentiation (`ForwardDiff.jl`):** Desired for new feature development—do not overly constrain new function signatures to `Float64` (e.g., use `Real` or leave numeric types parameterized) so `Dual` numbers propagate cleanly. Avoid allocating `zeros(Float64, ...)` when you mean `zeros(T, ...)` or `similar(...)`.
 - **Angles & Numerics:** Use `rem2pi` / `mod2pi` for angle wrapping and standard library routines (`sincos`, `muladd`, `hypot`) rather than manual equivalents where precision matters.
 
 ## Verification & Testing
 - Every bug fix or new feature must include corresponding unit tests under `test/` using `Test`.
 - When modifying numerical algorithms or legacy translations, include regression tests comparing against known analytical solutions or reference outputs with explicit tolerances (`isapprox` / `≈` with justified `atol`/`rtol`).
+- `test/Extras/aqua.jl` runs `Aqua.test_all(OrbitPropagationLibrary; stale_deps = false, persistent_tasks = false)`; ensure changes do not introduce method ambiguities, unbound type parameters, or undefined exports.
 - Before finishing, report which test files were actually run and whether any checks were skipped.
 
 ## Agent Behavior
@@ -28,8 +47,8 @@
 - If a test or precompilation fails 3 times consecutively on the same root cause, stop, summarize the error, and ask for direction rather than guessing.
 
 ## Benchmarking
-Benchmarking should run the following inside a clean Julia session:
-```
+Benchmarking should run the following inside a clean Julia session activated with `--project=test`:
+```julia
 using OrbitPropagationLibrary
 using OrbitPropagationLibrarySOFA
 using BenchmarkTools
@@ -56,14 +75,15 @@ options = build_numerical_options(
 input = build_numerical_input(state0, options, output)
 bench = @benchmark propagate(input).state[1]
 avg_time = mean(bench.times)
+med_time = median(bench.times)
+allocs = bench.allocs
+mem = bench.memory
 ```
 
-# Conventions
-Unless explicitly stated otherwise, coordinate frame rotations are passive.
+## Conventions
+- Unless explicitly stated otherwise, coordinate frame rotations are passive.
+- Absolute time variables should include the time scale (`TT`, `UTC`, `TDB`, etc.) in the variable name for converted or scalar JD values in functions where ambiguity exists (for example, when multiple JD values in different time scales are present). Simple duration variables do not need a time scale.
+- The standard units used are kilometers and seconds.
 
-Absolute time variables should have the time scale (TT, UTC, etc.) included as part of the variable name. Simple duration variables do not need a time scale.
-
-The standard units used are kilometers and seconds.
-
-# Safety
-Never modify `src/` when prompted to analyze or plan.
+## Safety
+- Never modify `src/` when prompted to analyze or plan.
