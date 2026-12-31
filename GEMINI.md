@@ -83,7 +83,7 @@ mem = bench.memory
 ## Conventions
 - Unless explicitly stated otherwise, coordinate frame rotations are passive.
 - Absolute time variables should include the time scale (`TT`, `UTC`, `TDB`, etc.) in the variable name for converted or scalar JD values in functions where ambiguity exists (for example, when multiple JD values in different time scales are present). Simple duration variables do not need a time scale.
-- The standard units used are kilometers and seconds.
+- The standard units used are kilometers, seconds, radians, and kilograms. The primary exceptions to that are area (meters squared), the two-part SOFA JulianDate in days, and latitude and longitude values given in degrees to match `OrbitPropagationLibraryNRLMSIS.getDensity`.
 
 ## Safety
 - Never modify `src/` when prompted to analyze or plan.
