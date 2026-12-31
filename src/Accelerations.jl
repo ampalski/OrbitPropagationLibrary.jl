@@ -13,7 +13,6 @@ function force_model(x, p, t)
         R = SMatrix{3, 3}(pef2tod76_matrix(jd))
         W = SMatrix{3, 3}(itrf2pef76_matrix(jd))
         pos_ecef = W' * R' * N' * P' * @view x[1:3]
-
     end
 
     if opts.third_body_sun || opts.solar_radiation_pressure
@@ -54,8 +53,14 @@ function force_model(x, p, t)
         ρ = getDensity(jd, lat, lon, alt)
 
         v2 = vel_ecef' * vel_ecef
-        a_drag = -0.5 * sqrt(v2) * ρ * opts.coefficient_of_drag * opts.area /
-            opts.mass * vel_ecef * 1000
+        a_drag = -0.5 *
+            sqrt(v2) *
+            ρ *
+            opts.coefficient_of_drag *
+            opts.area /
+            opts.mass *
+            vel_ecef *
+            1000
         accel += P * N * R * W * a_drag
     end
 
@@ -63,14 +68,14 @@ function force_model(x, p, t)
     a_twobody = -μ / r^3 * @view x[pos_inds]
     accel += a_twobody
 
-    return [x[vel_inds];accel]
+    return [x[vel_inds]; accel]
 end
 
 #from Montenbruck & Gill's "Satellite Orbits"
 function _sun_pos(JD)
     JDTDB = convert_jd(JD, :TDB)
     AS2RAD = 2.0 * pi / 360 / 3600
-    epsilon = 23.43929111 * pi / 180.0     # Obliquity of J2000 ecliptic
+    epsilon = 23.43929111 * pi / 180.0 # Obliquity of J2000 ecliptic
     T = ((JDTDB.epoch[1] - 2451545.0) + JDTDB.epoch[2]) / 36525
 
     temp = 282.94 * pi / 180
@@ -145,24 +150,31 @@ end
 function _moon_pos(JD)
     JDTDB = convert_jd(JD, :TDB)
     T = ((JDTDB.epoch[1] - 2451545.0) + JDTDB.epoch[2]) / 36525
-    epsilon = 23.43929111 * pi / 180.0     # Obliquity of J2000 ecliptic
+    epsilon = 23.43929111 * pi / 180.0 # Obliquity of J2000 ecliptic
     AS2RAD = 2.0 * pi / 360 / 3600
 
     # Mean elements of lunar orbit, units in radians
-    L0 = pi / 180 * (218.31617 + 481267.88088 * T − 1.3972 * T)
+    L0 = pi / 180 * (218.31617 + 481267.88088 * T - 1.3972 * T)
     l = pi / 180 * (134.96292 + 477198.86753 * T)
     lp = pi / 180 * (357.52543 + 35999.04944 * T)
     F = pi / 180 * (93.27283 + 483202.01873 * T)
     D = pi / 180 * (297.85027 + 445267.11135 * T)
 
     # Moon longitude
-    λm = 22640.0 * sin(l) + 769 * sin(2 * l) -
-        4586 * sin(l - 2 * D) + 2370 * sin(2 * D) -
-        668 * sin(lp) - 412 * sin(2 * F) -
-        212 * sin(2 * l - 2 * D) - 206 * sin(l + lp - 2 * D) +
-        192 * sin(l + 2 * D) - 165 * sin(lp - 2D) +
-        148 * sin(l - lp) - 125 * sin(D) -
-        110 * sin(l + lp) - 55 * sin(2 * F - 2 * D)
+    λm = 22640.0 * sin(l) +
+        769 * sin(2 * l) -
+        4586 * sin(l - 2 * D) +
+        2370 * sin(2 * D) -
+        668 * sin(lp) -
+        412 * sin(2 * F) -
+        212 * sin(2 * l - 2 * D) -
+        206 * sin(l + lp - 2 * D) +
+        192 * sin(l + 2 * D) -
+        165 * sin(lp - 2D) +
+        148 * sin(l - lp) -
+        125 * sin(D) -
+        110 * sin(l + lp) -
+        55 * sin(2 * F - 2 * D)
     λm *= AS2RAD
     λm += L0
 
@@ -170,16 +182,24 @@ function _moon_pos(JD)
     temp = 412 * sin(2 * F) + 541 * sin(lp)
     temp *= AS2RAD
     βm = 18520 * sin(F + λm - L0 + temp) -
-        526 * sin(F - 2 * D) + 44 * sin(l + F - 2 * D) -
-        31 * sin(F - l - 2D) - 25 * sin(F - 2 * l) -
-        23 * sin(lp + F - 2 * D) + 21 * sin(F - l) +
+        526 * sin(F - 2 * D) +
+        44 * sin(l + F - 2 * D) -
+        31 * sin(F - l - 2D) -
+        25 * sin(F - 2 * l) -
+        23 * sin(lp + F - 2 * D) +
+        21 * sin(F - l) +
         11 * sin(F - lp - 2 * D)
     βm *= AS2RAD
 
     # Moon distance (in km)
-    rm = 385000.0 - 20905 * cos(l) - 3699 * cos(2 * D - l) -
-        2956 * cos(2 * D) - 570 * cos(2 * l) + 246 * cos(2 * l - 2 * D) -
-        205 * cos(lp - 2 * D) - 171 * cos(l + 2 * D) -
+    rm = 385000.0 -
+        20905 * cos(l) -
+        3699 * cos(2 * D - l) -
+        2956 * cos(2 * D) -
+        570 * cos(2 * l) +
+        246 * cos(2 * l - 2 * D) -
+        205 * cos(lp - 2 * D) -
+        171 * cos(l + 2 * D) -
         152 * cos(l + lp - 2 * D)
 
     # Position
@@ -187,7 +207,6 @@ function _moon_pos(JD)
 
     return pos
 end
-
 
 function _srpaccel(r, r_sun, opts)
     # Check for umbra & penumbra conditions
@@ -198,8 +217,13 @@ function _srpaccel(r, r_sun, opts)
         return zeros(3)
     end
     p_srp = 1367.0 / 3.0e8 # W*s/m3
-    a_srp = -p_srp * opts.coefficient_of_radiation *
-        opts.area / opts.mass * AU^2 / norm(r_sc_sun)^3 * r_sc_sun
+    a_srp = -p_srp *
+        opts.coefficient_of_radiation *
+        opts.area /
+        opts.mass *
+        AU^2 /
+        norm(r_sc_sun)^3 *
+        r_sc_sun
     a_srp /= 1000 # convert to km
     return shadow_val * a_srp
     # If penumbra, return partial acceleration value
@@ -250,7 +274,8 @@ function _nonsph_accel(pos::AbstractVector, degree::Int, order::Int)
     ay = 0.0
     az = 0.0
 
-    for m in mmax:-1:0 # backwards to try to fix precision stuff
+    for m in mmax:-1:0
+        # backwards to try to fix precision stuff
         for l in lmax:-1:m
             # Grab and un-normalize the coefficients
             norm = _factorial_term(l, m)
@@ -263,14 +288,16 @@ function _nonsph_accel(pos::AbstractVector, degree::Int, order::Int)
                 az -= (l + 1) * C * V[l + 2, 1]
             else
                 term = (l - m + 1) * (l - m + 2)
-                ax += 0.5 * (
-                    (-C * V[l + 2, m + 2] - S * W[l + 2, m + 2]) +
-                        term * (C * V[l + 2, m] + S * W[l + 2, m])
-                )
-                ay += 0.5 * (
-                    (-C * W[l + 2, m + 2] + S * V[l + 2, m + 2]) +
-                        term * (-C * W[l + 2, m] + S * V[l + 2, m])
-                )
+                ax += 0.5 *
+                    (
+                        (-C * V[l + 2, m + 2] - S * W[l + 2, m + 2]) +
+                            term * (C * V[l + 2, m] + S * W[l + 2, m])
+                    )
+                ay += 0.5 *
+                    (
+                        (-C * W[l + 2, m + 2] + S * V[l + 2, m + 2]) +
+                            term * (-C * W[l + 2, m] + S * V[l + 2, m])
+                    )
                 az += (l - m + 1) * (-C * V[l + 2, m + 1] - S * W[l + 2, m + 1])
             end
         end

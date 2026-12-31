@@ -31,11 +31,7 @@ vector.
 * `frame::Symbol`: The frame the state is specified in
 
 """
-function build_cartesian_state(
-        state::AbstractVector,
-        epoch::JulianDate,
-        frame::Symbol,
-    )
+function build_cartesian_state(state::AbstractVector, epoch::JulianDate, frame::Symbol)
     if !(frame in validFrames)
         error("Invalid coordinate frame provided.")
     end
@@ -44,15 +40,32 @@ function build_cartesian_state(
     end
 
     if length(state) != 6
-        error("State vectors must be of length 6, with stacked position and velocity vectors")
+        error(
+            "State vectors must be of length 6, with stacked position and velocity vectors",
+        )
     end
 
     return Cart_InitialState(SA[state...], epoch, frame)
 end
 
 const validOutputs = [
-    :x, :y, :z, :vx, :vy, :vz, :state, :pos, :vel, :coe,
-    :sma, :ecc, :inc, :Ω, :ω, :M, :ν,
+    :x,
+    :y,
+    :z,
+    :vx,
+    :vy,
+    :vz,
+    :state,
+    :pos,
+    :vel,
+    :coe,
+    :sma,
+    :ecc,
+    :inc,
+    :Ω,
+    :ω,
+    :M,
+    :ν,
 ]
 
 export BaseOplOut
@@ -98,11 +111,11 @@ vector.
 
 """
 function build_base_output(
-        Δt::Real,
-        outputs::Vector{Symbol},
-        frame::Symbol,
-        finalTime::JulianDate,
-    )
+    Δt::Real,
+    outputs::Vector{Symbol},
+    frame::Symbol,
+    finalTime::JulianDate,
+)
     if !(frame in validFrames)
         error("Invalid coordinate frame provided.")
     end
@@ -167,29 +180,30 @@ Builds a NumericalOptions object for the given key word options.
 * `use_third_body_sun::Bool=false`: Third body effects from the sun.
 * `use_third_body_moon::Bool=false`: Third body effects from the moon.
 * `use_solar_radiation_pressure=false`: If true, utilize `area`, `mass`, and `coefficient_of_radiation`
-* `use_drag::Bool=false`: Not currently implemented.
+* `use_drag::Bool=false`: If true, utilize `area`, `mass`, and `coefficient_of_drag`
 * `use_thrust::Bool=false`: Not currently implemented.
-* `area::Float64=1.0`: Average area presented to solar flux, in m²
+* `area::Float64=1.0`: Average area presented to solar flux and/or drag, in m²
 * `mass:Float64=1000.0`: Mass of the spacecraft, in kg
 * `coefficient_of_radiation::Float64=1.0`: C_R term
+* `coefficient_of_drag::Float64=1.0`: C_D term
 * `degree::Int=20`: Maximum degree of the geopotential model, up to 200
 * `order::Int=20`: Maximum order of the geopotential model, up to 200
 
 """
 function build_numerical_options(;
-        use_non_spherical::Bool = false,
-        use_third_body_sun::Bool = false,
-        use_third_body_moon::Bool = false,
-        use_solar_radiation_pressure::Bool = false,
-        use_drag::Bool = false,
-        use_thrust::Bool = false,
-        area::Float64 = 1.0,
-        mass::Float64 = 1000.0,
-        coefficient_of_radiation::Float64 = 1.0,
-        coefficient_of_drag::Float64 = 2.2,
-        degree::Int = 20,
-        order::Int = 20,
-    )
+    use_non_spherical::Bool = false,
+    use_third_body_sun::Bool = false,
+    use_third_body_moon::Bool = false,
+    use_solar_radiation_pressure::Bool = false,
+    use_drag::Bool = false,
+    use_thrust::Bool = false,
+    area::Float64 = 1.0,
+    mass::Float64 = 1000.0,
+    coefficient_of_radiation::Float64 = 1.0,
+    coefficient_of_drag::Float64 = 2.2,
+    degree::Int = 20,
+    order::Int = 20,
+)
     # For any options turned on, check that the corresponding settings are
     # in place
 
@@ -208,11 +222,18 @@ function build_numerical_options(;
 
     # Build the struct
     return NumericalOptions(
-        use_non_spherical, use_third_body_moon,
-        use_third_body_sun, use_thrust,
-        use_solar_radiation_pressure, use_drag,
-        area, mass, coefficient_of_radiation, coefficient_of_drag,
-        degree, order,
+        use_non_spherical,
+        use_third_body_moon,
+        use_third_body_sun,
+        use_thrust,
+        use_solar_radiation_pressure,
+        use_drag,
+        area,
+        mass,
+        coefficient_of_radiation,
+        coefficient_of_drag,
+        degree,
+        order,
     )
 end
 
@@ -241,9 +262,9 @@ The three inputs are best created using the helper functions:
 
 """
 function build_numerical_input(
-        state0::InitialState,
-        options::NumericalOptions,
-        output::OplOut,
-    )
+    state0::InitialState,
+    options::NumericalOptions,
+    output::OplOut,
+)
     return Numerical_OplIn(state0, options, output)
 end

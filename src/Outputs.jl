@@ -2,11 +2,11 @@
 # Covert to the desired elements, stash into a DataFrame
 
 function _constructoutput(
-        rf::AbstractVector,
-        vf::AbstractVector,
-        T::AbstractVector,
-        input::OplIn,
-    )
+    rf::AbstractVector,
+    vf::AbstractVector,
+    T::AbstractVector,
+    input::OplIn,
+)
     output = input.output
     jd0 = input.state0.epoch
     # Initialize data frame
@@ -39,8 +39,10 @@ function _getoutputtype(type::Symbol)
         return Float64[]
     elseif type == :vx || type == :vy || type == :vz
         return Float64[]
-    elseif type == :state || type == :coe
+    elseif type == :state
         return Vector{SVector{6, Float64}}()
+    elseif type == :coe
+        return Vector{SVector{7, Float64}}()
     elseif type == :pos || type == :vel
         return Vector{SVector{3, Float64}}()
     elseif type == :sma || type == :ecc || type == :inc || type == :Ω
@@ -69,8 +71,14 @@ function _convertoutput(rf, vf, type)
         return vf[2]
     elseif type == :vz
         return vf[3]
-    elseif type == :coe || type == :sma || type == :ecc || type == :inc ||
-            type == :Ω || type == :ω || type == :M || type == :ν
+    elseif type == :coe ||
+            type == :sma ||
+            type == :ecc ||
+            type == :inc ||
+            type == :Ω ||
+            type == :ω ||
+            type == :M ||
+            type == :ν
         coes = _state_to_classical(rf, vf)
         if type == :coe
             return coes
@@ -90,5 +98,4 @@ function _convertoutput(rf, vf, type)
             return coes[7]
         end
     end
-
 end

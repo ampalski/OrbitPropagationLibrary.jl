@@ -41,13 +41,7 @@ function Rx(angle::Real)
     c = cos(angle)
     s = sin(angle)
 
-    return SMatrix{3, 3, Float64}(
-        [
-            +1.0 0.0 0.0;
-            0.0 +c +s;
-            0.0 -s +c
-        ]
-    )
+    return SMatrix{3, 3, Float64}([+1.0 0.0 0.0; 0.0 +c +s; 0.0 -s +c])
 end
 
 function _shadowfraction(r, r_sun)
@@ -72,7 +66,7 @@ function _shadowfraction(r, r_sun)
     end
     # outer edge of the umbra cone
     y = REarth / sin(α_umb)
-    umb_vert = tan(α_pen) * (y - horiz)
+    umb_vert = tan(α_umb) * (y - horiz)
     # check if inside umbra cone
     if vert < umb_vert
         return 0.0
@@ -82,7 +76,7 @@ function _shadowfraction(r, r_sun)
     # Below version calculates occulting discs, from Montenbruck
     a = asin(RSun / norm(r_sun - r))
     b = asin(REarth / rn)
-    c = acos((-r' * r_sun - r) / (rn * norm(r_sun - r)))
+    c = acos((-r' * (r_sun - r)) / (rn * norm(r_sun - r)))
     x = (c^2 + a^2 - b^2) / (2 * c)
     y = sqrt(a^2 - x^2)
     A = a^2 * acos(x / a) + b^2 * acos((c - x) / b) - c * y
