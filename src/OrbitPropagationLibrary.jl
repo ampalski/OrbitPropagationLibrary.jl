@@ -3,6 +3,7 @@ module OrbitPropagationLibrary
 using OrbitPropagationLibrarySOFA
 using OrbitPropagationLibraryNRLMSIS
 using OrdinaryDiffEqTsit5
+using ForwardDiff
 using StaticArrays
 using DataFrames
 using LinearAlgebra

@@ -11,7 +11,9 @@ function _constructoutput(
     jd0 = input.state0.epoch
     # Initialize data frame
     RT_time = eltype(T)
-    RT_state = promote_type(eltype(eltype(rf)), eltype(eltype(vf)), eltype(jd0), RT_time)
+    RT_state = _strip_stm_type(
+        promote_type(eltype(eltype(rf)), eltype(eltype(vf)), eltype(jd0), RT_time),
+    )
     df = DataFrame()
     df[!, :time] = RT_time[]
     for col in output.outputs
@@ -23,12 +25,20 @@ function _constructoutput(
         if output.frame != :J2000
             #make and r and v, jd on the time
             jd = _offset_jd(jd0, T[i])
-            r, v = convert_posvel(rf[i], vf[i], :J2000, output.frame, jd)
+            r_raw, v_raw = convert_posvel(rf[i], vf[i], :J2000, output.frame, jd)
         else
-            r = rf[i]
-            v = vf[i]
+            r_raw = rf[i]
+            v_raw = vf[i]
         end
-        row = [T[i], (_convertoutput(r, v, col) for col in output.outputs)...]
+        r = _strip_stm(r_raw)
+        v = _strip_stm(v_raw)
+        row = [
+            T[i],
+            (
+                col == :stm ? _extract_stm(r_raw, v_raw) : _convertoutput(r, v, col)
+                for col in output.outputs
+            )...,
+        ]
         push!(df, row)
     end
     return df
@@ -49,6 +59,8 @@ function _getoutputtype(type::Symbol, ::Type{RT} = Float64) where {RT <: Real}
         return RT[]
     elseif type == :ω || type == :M || type == :ν
         return RT[]
+    elseif type == :stm
+        return Vector{SMatrix{6, 6, RT, 36}}()
     end
 end
 

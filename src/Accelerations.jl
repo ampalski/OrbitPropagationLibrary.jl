@@ -45,9 +45,6 @@ function force_model(x, p, t)
         accel += P * N * R * W * a_nonsph
     end
     if opts.drag
-        # V_Rel
-        vel_ecef = W' * (R' * N' * P' * x[vel_inds] - cross(ω_earth, pos_ecef))
-
         # LLA position
         lat, lon, alt = lla(pos_ecef)
 
@@ -56,16 +53,22 @@ function force_model(x, p, t)
             getDensity(jd, lat, lon, alt) :
             getDensity(jd, lat, lon, alt, msis_ws)
 
-        v2 = vel_ecef' * vel_ecef
-        a_drag = -0.5 *
-            sqrt(v2) *
-            ρ *
-            opts.coefficient_of_drag *
-            opts.area /
-            opts.mass *
-            vel_ecef *
-            1000
-        accel += P * N * R * W * a_drag
+        if ρ != 0
+            # V_Rel
+            vel_ecef = W' * (R' * N' * P' * x[vel_inds] - cross(ω_earth, pos_ecef))
+            v2 = vel_ecef' * vel_ecef
+            if v2 > 0
+                a_drag = -0.5 *
+                    sqrt(v2) *
+                    ρ *
+                    opts.coefficient_of_drag *
+                    opts.area /
+                    opts.mass *
+                    vel_ecef *
+                    1000
+                accel += P * N * R * W * a_drag
+            end
+        end
     end
 
     r = norm(@view x[pos_inds])

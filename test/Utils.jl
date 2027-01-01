@@ -177,6 +177,9 @@ Base.real(x::_TestDual) = x
 Base.zero(::Type{_TestDual}) = _TestDual(0.0, 0.0)
 Base.one(::Type{_TestDual}) = _TestDual(1.0, 0.0)
 Base.oneunit(::Type{_TestDual}) = _TestDual(1.0, 0.0)
+Base.iszero(x::_TestDual) = iszero(x.val) && iszero(x.der)
+Base.nextfloat(x::_TestDual) = _TestDual(nextfloat(x.val), x.der)
+Base.prevfloat(x::_TestDual) = _TestDual(prevfloat(x.val), x.der)
 Base.eps(::Type{_TestDual}) = eps(Float64)
 Base.eps(x::_TestDual) = eps(x.val)
 Base.floatmin(::Type{_TestDual}) = _TestDual(floatmin(Float64), 0.0)
@@ -203,6 +206,8 @@ Base.cos(a::_TestDual) = _TestDual(cos(a.val), -sin(a.val) * a.der)
 Base.sincos(a::_TestDual) = (sin(a), cos(a))
 Base.sind(a::_TestDual) = _TestDual(sind(a.val), cosd(a.val) * deg2rad(a.der))
 Base.cosd(a::_TestDual) = _TestDual(cosd(a.val), -sind(a.val) * deg2rad(a.der))
+Base.tan(a::_TestDual) = (t = tan(a.val); _TestDual(t, (1 + t^2) * a.der))
+Base.cot(a::_TestDual) = (c = cot(a.val); _TestDual(c, -(1 + c^2) * a.der))
 Base.sinh(a::_TestDual) = _TestDual(sinh(a.val), cosh(a.val) * a.der)
 Base.cosh(a::_TestDual) = _TestDual(cosh(a.val), sinh(a.val) * a.der)
 Base.exp(a::_TestDual) = (e = exp(a.val); _TestDual(e, e * a.der))
@@ -211,6 +216,8 @@ Base.log10(a::_TestDual) = _TestDual(log10(a.val), a.der / (a.val * log(10.0)))
 Base.log2(a::_TestDual) = _TestDual(log2(a.val), a.der / (a.val * log(2.0)))
 Base.asin(a::_TestDual) = _TestDual(asin(a.val), a.der / sqrt(1 - a.val^2))
 Base.acos(a::_TestDual) = _TestDual(acos(a.val), -a.der / sqrt(1 - a.val^2))
+Base.atan(a::_TestDual) = _TestDual(atan(a.val), a.der / (1 + a.val^2))
+Base.acot(a::_TestDual) = _TestDual(acot(a.val), -a.der / (1 + a.val^2))
 Base.atan(y::_TestDual, x::_TestDual) = _TestDual(atan(y.val, x.val), (x.val * y.der - y.val * x.der) / (x.val^2 + y.val^2))
 Base.atand(y::_TestDual, x::_TestDual) = _TestDual(atand(y.val, x.val), rad2deg((x.val * y.der - y.val * x.der) / (x.val^2 + y.val^2)))
 Base.floor(a::_TestDual) = _TestDual(floor(a.val), 0.0)
@@ -225,7 +232,9 @@ Base.rem(a::_TestDual, b::_TestDual) = _TestDual(rem(a.val, b.val), a.der)
 Base.:<(a::_TestDual, b::_TestDual) = a.val < b.val
 Base.:<=(a::_TestDual, b::_TestDual) = a.val <= b.val
 Base.isless(a::_TestDual, b::_TestDual) = isless(a.val, b.val)
-Base.:(==)(a::_TestDual, b::_TestDual) = a.val == b.val && a.der == b.der
+# Match ForwardDiff.Dual's primal-only == semantics
+Base.:(==)(a::_TestDual, b::_TestDual) = a.val == b.val
+Base.div(a::_TestDual, b::_TestDual, r::RoundingMode) = div(a.val, b.val, r)
 Base.:^(a::_TestDual, b::_TestDual) = _TestDual(a.val^b.val, a.val^b.val * (b.val * a.der / a.val + log(a.val) * b.der))
 Base.:^(a::_TestDual, n::Integer) = _TestDual(a.val^n, n * a.val^(n - 1) * a.der)
 Base.max(a::_TestDual, b::_TestDual) = a.val >= b.val ? a : b
@@ -244,17 +253,34 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
     @test lon_eq == 0.0
     @test alt_eq ≈ 6800.0 - REarth
 
-    # Utils: wrapto2pi, wraptopi, Rx, lla with duals
+    # Utils: wrapto2pi, wraptopi, Rx, lla, _shadowfraction with duals
     θ = _TestDual(0.3, 1.0)
-    @test OrbitPropagationLibrary.wrapto2pi(θ) == θ
-    @test OrbitPropagationLibrary.wraptopi(θ) == θ
+    w2pi = OrbitPropagationLibrary.wrapto2pi(θ)
+    wpi = OrbitPropagationLibrary.wraptopi(θ)
+    @test w2pi.val == θ.val && w2pi.der == θ.der
+    @test wpi.val == θ.val && wpi.der == θ.der
     R = OrbitPropagationLibrary.Rx(θ)
     @test eltype(R) === _TestDual
     @test R[2, 2].der ≈ -sin(0.3)
 
-    lat_d, lon_d, alt_d = OrbitPropagationLibrary.lla(SA[_TestDual(6800.0, 1.0), _TestDual(0.0, 0.0), _TestDual(100.0, 0.0)])
+    # _shadowfraction returns T (not Float64) in sunlit and umbra branches
+    r_sun_au = SA[OrbitPropagationLibrary.AU, 0.0, 0.0]
+    sf_sun = OrbitPropagationLibrary._shadowfraction(SA[_TestDual(7000.0, 1.0), _TestDual(0.0, 0.0), _TestDual(0.0, 0.0)], r_sun_au)
+    sf_umb = OrbitPropagationLibrary._shadowfraction(SA[_TestDual(-7000.0, 1.0), _TestDual(0.0, 0.0), _TestDual(0.0, 0.0)], r_sun_au)
+    @test sf_sun isa _TestDual && sf_sun.val == 1.0 && sf_sun.der == 0.0
+    @test sf_umb isa _TestDual && sf_umb.val == 0.0 && sf_umb.der == 0.0
+
+    # lla derivative accuracy vs finite difference
+    p_lla = SA[6800.0, 1000.0, 2000.0]
+    lat_d, lon_d, alt_d = OrbitPropagationLibrary.lla(SA[_TestDual(6800.0, 1.0), _TestDual(1000.0, 0.0), _TestDual(2000.0, 0.0)])
     @test lat_d isa _TestDual && lon_d isa _TestDual && alt_d isa _TestDual
     @test isfinite(alt_d)
+    ε_lla = 1.0e-2
+    lla_p = OrbitPropagationLibrary.lla(p_lla + SA[ε_lla, 0.0, 0.0])
+    lla_m = OrbitPropagationLibrary.lla(p_lla - SA[ε_lla, 0.0, 0.0])
+    @test lat_d.der ≈ (lla_p[1] - lla_m[1]) / (2 * ε_lla) atol = 1.0e-10
+    @test lon_d.der ≈ (lla_p[2] - lla_m[2]) / (2 * ε_lla) atol = 1.0e-10
+    @test alt_d.der ≈ (lla_p[3] - lla_m[3]) / (2 * ε_lla) atol = 1.0e-10
 
     # _srpaccel umbra returns zero SVector{3, T}
     opts_srp = build_numerical_options(use_solar_radiation_pressure = true, area = _TestDual(2.0, 1.0), mass = 100.0)
@@ -294,10 +320,69 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
     fd_der = (dx_plus - dx_minus) / (2 * ε)
     @test [d.der for d in dx_ns_d] ≈ collect(fd_der) rtol = 1.0e-6
 
-    # universalkepler with duals
+    # universalkepler with SVector and Vector Duals, plus derivative checks (elliptic, small dt, parabolic)
     r_uk, v_uk = universalkepler(x0_d[SA[1, 2, 3]], x0_d[SA[4, 5, 6]], _TestDual(600.0, 0.0), μ)
     @test r_uk isa SVector{3, _TestDual} && v_uk isa SVector{3, _TestDual}
     @test all(isfinite, r_uk) && all(isfinite, v_uk)
+
+    r_uk_vec, v_uk_vec = universalkepler(collect(x0_d[SA[1, 2, 3]]), collect(x0_d[SA[4, 5, 6]]), 600.0, μ)
+    @test [x.val for x in r_uk_vec] == [x.val for x in r_uk]
+    @test [x.der for x in r_uk_vec] == [x.der for x in r_uk]
+
+    # Elliptic universalkepler ∂r/∂x₁ accuracy vs FD
+    ε_uk = 1.0e-2
+    r_uk_p, _ = universalkepler(x0_f[SA[1, 2, 3]] + SA[ε_uk, 0.0, 0.0], x0_f[SA[4, 5, 6]], 600.0, μ)
+    r_uk_m, _ = universalkepler(x0_f[SA[1, 2, 3]] - SA[ε_uk, 0.0, 0.0], x0_f[SA[4, 5, 6]], 600.0, μ)
+    @test [x.der for x in r_uk] ≈ collect((r_uk_p - r_uk_m) / (2 * ε_uk)) rtol = 1.0e-9
+
+    # Small-dt (|Psi| <= 1e-6) universalkepler derivative matches Tsit5 numerical propagation
+    r_sm_d, _ = universalkepler(x0_d[SA[1, 2, 3]], x0_d[SA[4, 5, 6]], 0.1, μ)
+    jdf_sm = JDate(SA[jd0.epoch[1], jd0.epoch[2] + 0.1 / 86400.0], jd0.system)
+    r_sm_num = propagate(build_numerical_input(
+        build_cartesian_state(x0_d, jd0, :J2000),
+        build_numerical_options(),
+        build_base_output(-1.0, [:pos], :J2000, jdf_sm),
+    )).pos[1]
+    @test [x.der - (i == 1 ? 1.0 : 0.0) for (i, x) in enumerate(r_sm_d)] ≈
+        [x.der - (i == 1 ? 1.0 : 0.0) for (i, x) in enumerate(r_sm_num)] rtol = 1.0e-8
+
+    # Parabolic universalkepler ∂r/∂r₀ matches Tsit5 numerical two-body propagation
+    r_par_d = SA[_TestDual(7000.0, 1.0), _TestDual(0.0, 0.0), _TestDual(0.0, 0.0)]
+    v_par_d = SA[_TestDual(0.0, 0.0), _TestDual(sqrt(2 * μ / 7000.0), 0.0), _TestDual(0.0, 0.0)]
+    rp_uk_d, _ = universalkepler(r_par_d, v_par_d, 600.0, μ)
+    jdf_600 = JDate(SA[jd0.epoch[1], jd0.epoch[2] + 600.0 / 86400.0], jd0.system)
+    rp_num_d = propagate(build_numerical_input(
+        build_cartesian_state(vcat(r_par_d, v_par_d), jd0, :J2000),
+        build_numerical_options(),
+        build_base_output(-1.0, [:pos], :J2000, jdf_600),
+    )).pos[1]
+    @test [x.der for x in rp_uk_d] ≈ [x.der for x in rp_num_d] rtol = 1.0e-9
+
+    # Drag with ρ == 0 (alt > 1000 km) and zero relative velocity produces finite derivatives
+    P_g = mod2j200076_matrix(jd0)
+    N_g = tod2mod76_matrix(jd0)
+    R_g = pef2tod76_matrix(jd0)
+    W_g = itrf2pef76_matrix(jd0)
+    pos_geo_ecef = SA[42164.0, 0.0, 0.0]
+    pos_geo_j2000 = P_g * N_g * R_g * W_g * pos_geo_ecef
+    vel_geo_j2000 = P_g * N_g * R_g * OrbitPropagationLibrary.cross(OrbitPropagationLibrary.ω_earth, pos_geo_ecef)
+    x_geo_d = SA[
+        _TestDual(pos_geo_j2000[1], 1.0), _TestDual(pos_geo_j2000[2], 0.0), _TestDual(pos_geo_j2000[3], 0.0),
+        _TestDual(vel_geo_j2000[1], 0.0), _TestDual(vel_geo_j2000[2], 0.0), _TestDual(vel_geo_j2000[3], 0.0),
+    ]
+    dx_geo_d = OrbitPropagationLibrary.force_model(x_geo_d, (jd0, build_numerical_options(use_drag = true)), 0.0)
+    @test all(isfinite, dx_geo_d)
+
+    # _output_times preserves totalTime Dual partial when Δt divides totalTime evenly, and handles Δt > totalTime
+    jdf_1day_d = JDate(SA[jd0.epoch[1] + 1.0, _TestDual(jd0.epoch[2], 1.0 / 86400.0)], jd0.system)
+    s0_f = build_cartesian_state(x0_f, jd0, :J2000)
+    df_1day = propagate(build_twobody_input(s0_f, build_base_output(3600.0, [:state], :J2000, jdf_1day_d)))
+    @test length(df_1day.time) == 24
+    @test df_1day.time[end].der ≈ 1.0
+    @test [x.der for x in df_1day.state[end]][1:3] ≈ [x.val for x in df_1day.state[end]][4:6] rtol = 1.0e-9
+
+    df_big_dt = propagate(build_twobody_input(s0_f, build_base_output(1200.0, [:state], :J2000, jdf_600)))
+    @test length(df_big_dt.time) == 1 && df_big_dt.time[1] ≈ 600.0
 
     # Full propagate with Dual state (TwoBody & Numerical, :state and :coe outputs)
     s0_d = build_cartesian_state(x0_d, jd0, :J2000)
@@ -309,7 +394,6 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
     @test all(isfinite, df_tb.state[1]) && all(isfinite, df_tb.coe[1])
 
     # Numerical propagate differentiating w.r.t. area (Float64 state, Dual NumericalOptions)
-    s0_f = build_cartesian_state(x0_f, jd0, :J2000)
     opts_area_d = build_numerical_options(
         use_non_spherical = true,
         use_solar_radiation_pressure = true,

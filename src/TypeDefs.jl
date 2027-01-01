@@ -70,6 +70,7 @@ const validOutputs = [
     :ω,
     :M,
     :ν,
+    :stm,
 ]
 
 export BaseOplOut
@@ -95,6 +96,7 @@ output timestep, specified as Symbols. Allowable options are currently:
 * Cartesian velocities: :vx, :vy, :vz, :vel
 * Cartesian state: :state
 * Classical orbital elements: :coe, :sma, :ecc, :inc, :Ω, :ω, :M, :ν (nu)
+* State transition matrix: :stm (6×6 SMatrix, requires :J2000 input and output frames)
 
 Output timesteps are given every `Δt` from the initial state until `finalTime`.
 A value of `Δt=0` will use the default propagator timesteps.
@@ -128,7 +130,17 @@ function build_base_output(
             error("$(output) is not a valid output selection.")
         end
     end
+    if :stm in outputs && frame != :J2000
+        error("STM output (:stm) requires the output frame to be :J2000.")
+    end
     return BaseOplOut(float(Δt), outputs, frame, finalTime)
+end
+
+function _validate_stm_frames(state0::InitialState, output::OplOut)
+    if :stm in output.outputs && (state0.frame != :J2000 || output.frame != :J2000)
+        error("STM output (:stm) requires both initial state and output frames to be :J2000.")
+    end
+    return nothing
 end
 
 export TwoBody_OplIn
@@ -153,6 +165,7 @@ The three inputs are best created using the helper functions:
 
 """
 function build_twobody_input(state0::InitialState, output::OplOut)
+    _validate_stm_frames(state0, output)
     return TwoBody_OplIn(state0, output)
 end
 
@@ -281,5 +294,6 @@ function build_numerical_input(
     options::NumericalOptions,
     output::OplOut,
 )
+    _validate_stm_frames(state0, output)
     return Numerical_OplIn(state0, options, output)
 end

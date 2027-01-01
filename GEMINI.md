@@ -11,7 +11,7 @@
 - **Companion & core dependencies:**
   - `OrbitPropagationLibrarySOFA`: parametric `JulianDate{T}` / `JDate{T}` / `MJDate{T}`, `datevec2jdate`, `convert_jd`, `juliancentury`, `convert_state`, `convert_posvel`, and IAU-76/FK5 frame rotation matrices (`mod2j200076_matrix`, `tod2mod76_matrix`, `pef2tod76_matrix`, `itrf2pef76_matrix`).
   - `OrbitPropagationLibraryNRLMSIS`: atmospheric density via `getDensity(jd, lat, lon, alt[, ws])` with reusable `OplMsis_Workspace{T}` (`getMsisWorkspace(T)`).
-  - Ecosystem & stdlib packages: `OrdinaryDiffEqTsit5` (`ODEProblem`, `solve`, `Tsit5()`), `StaticArrays`, `DataFrames`, `LinearAlgebra`, `SparseArrays`.
+  - Ecosystem & stdlib packages: `OrdinaryDiffEqTsit5` (`ODEProblem`, `solve`, `Tsit5()`), `ForwardDiff` (direct dual-number STM propagation), `StaticArrays`, `DataFrames`, `LinearAlgebra`, `SparseArrays`.
 - **Source layout (`src/`):**
   - `OrbitPropagationLibrary.jl`: module root, physical constants (`μ`, `μMOON`, `μSUN`, `AU`, `REarth`, `RSun`, `ω_earth`, `e_earth`), and index constants (`pos_inds`, `vel_inds`).
   - `TypeDefs.jl`: abstract hierarchy (`OplIn`, `InitialState`, `OplOut`), concrete structs, `validFrames` / `validOutputs`, and `build_*` constructors.
@@ -19,8 +19,8 @@
   - `Accelerations.jl`: ODE RHS `force_model(x, p, t)`, EGM2008 non-spherical gravity (`_nonsph_accel`), Sun/Moon ephemerides (Montenbruck & Gill), SRP (`_srpaccel`), and atmospheric drag.
   - `UnivKepler.jl`: exported `universalkepler` two-body solver and Stumpff functions (`_findc2c3`).
   - `OrbitalElements.jl`: anomaly conversions and `_state_to_classical`.
-  - `Outputs.jl`: `_constructoutput` assembling the returned `DataFrame`.
-  - `Utils.jl`: angle wrapping, `Rx`, `_shadowfraction`, `lla`, and `JulianDate` helpers (`_as_jdate`, `_offset_jd`).
+  - `Outputs.jl`: `_constructoutput` assembling the returned `DataFrame` (including 6×6 `:stm` `SMatrix` output, restricted to `:J2000` inputs/outputs).
+  - `Utils.jl`: angle wrapping, `Rx`, `_shadowfraction`, `lla`, `JulianDate` helpers (`_as_jdate`, `_offset_jd`), and internal STM seeding/extraction helpers (`_STMTag`, `_seed_stm`, `_strip_stm`, `_extract_stm`).
   - `EGM2008_200.jl`: **40,606-line data file** defining sparse normalized EGM2008 gravity coefficients (`NormGravityModel_C`, `NormGravityModel_S`). **Do not read the full file into context, auto-format it, or edit it directly.**
 
 ## Code Style & Architecture

@@ -8,6 +8,7 @@ projects = ["test"]
 
 [deps]
 DataFrames = "a93c6f00-e57d-5684-b7b6-d8193f3e46c0"
+ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 OrbitPropagationLibraryNRLMSIS = "13047893-382f-4339-b745-3678b5447bed"
 OrbitPropagationLibrarySOFA = "38b9e004-e2fa-4648-aa91-337faf7b69aa"
@@ -18,6 +19,7 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 [compat]
 Aqua = "0.8.14"
 DataFrames = "1"
+ForwardDiff = "1"
 LinearAlgebra = "1.11.0"
 OrbitPropagationLibraryNRLMSIS = "0.2"
 OrbitPropagationLibrarySOFA = "0.4"

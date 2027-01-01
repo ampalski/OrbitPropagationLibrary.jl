@@ -51,7 +51,29 @@ function propagate(input::OplIn)
     end
 end
 
+function _output_times(dt::Real, totalTime::Real)
+    if dt > 0
+        RT = promote_type(Float64, typeof(dt), typeof(totalTime))
+        n = floor(Int, totalTime / dt)
+        T = Vector{RT}(undef, n)
+        @inbounds for k in 1:n
+            T[k] = k * dt
+        end
+        if isempty(T)
+            push!(T, convert(RT, totalTime))
+        elseif T[end] >= totalTime
+            T[end] = convert(RT, totalTime)
+        else
+            push!(T, convert(RT, totalTime))
+        end
+        return T
+    else
+        return [totalTime]
+    end
+end
+
 function propagate(input::TwoBody_OplIn)
+    _validate_stm_frames(input.state0, input.output)
     # make sure output time is past input time
     tf = _as_jdate(input.output.finalTime)
     t0 = _as_jdate(input.state0.epoch)
@@ -65,20 +87,21 @@ function propagate(input::TwoBody_OplIn)
     end
 
     # Convert input to whatever Universal expects
-    if input.output.Δt > 0
-        dt = input.output.Δt
-        T = collect(dt:dt:totalTime)
-        if T[end] != totalTime
-            push!(T, totalTime)
-        end
+    T = _output_times(input.output.Δt, totalTime)
+    if :stm in input.output.outputs
+        s0 = _seed_stm(input.state0.state)
+        return _propagate_twobody(s0[pos_inds], s0[vel_inds], T, t0, input)
     else
-        T = [totalTime]
+        r = input.state0.state[pos_inds]
+        v = input.state0.state[vel_inds]
+        if input.state0.frame != :J2000
+            r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
+        end
+        return _propagate_twobody(r, v, T, t0, input)
     end
-    r = input.state0.state[pos_inds]
-    v = input.state0.state[vel_inds]
-    if input.state0.frame != :J2000
-        r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
-    end
+end
+
+function _propagate_twobody(r, v, T, t0, input::TwoBody_OplIn)
     RT = promote_type(Float64, eltype(r), eltype(v), eltype(t0), eltype(T))
     r = SVector{3, RT}(r)
     v = SVector{3, RT}(v)
@@ -94,11 +117,10 @@ function propagate(input::TwoBody_OplIn)
 
     # Construct output
     return _constructoutput(rf, vf, T, input)
-
-    # return [rf; vf]
 end
 
 function propagate(input::Numerical_OplIn)
+    _validate_stm_frames(input.state0, input.output)
     # make sure output time is past input time
     tf = _as_jdate(input.output.finalTime)
     t0 = _as_jdate(input.state0.epoch)
@@ -111,28 +133,21 @@ function propagate(input::Numerical_OplIn)
         error("Output time is before input time")
     end
 
-    if input.output.Δt > 0
-        dt = input.output.Δt
-        T = collect(dt:dt:totalTime)
-        if T[end] != totalTime
-            push!(T, totalTime)
-        end
+    T = _output_times(input.output.Δt, totalTime)
+    if :stm in input.output.outputs
+        s0 = _seed_stm(input.state0.state)
+        return _propagate_numerical(s0[pos_inds], s0[vel_inds], T, totalTime, input)
     else
-        T = [totalTime]
+        r = input.state0.state[pos_inds]
+        v = input.state0.state[vel_inds]
+        if input.state0.frame != :J2000
+            r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
+        end
+        return _propagate_numerical(r, v, T, totalTime, input)
     end
-    r = input.state0.state[pos_inds]
-    v = input.state0.state[vel_inds]
-    if input.state0.frame != :J2000
-        r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
-    end
-    # for i in eachindex(T)
-    #     dt = i == 1 ? T[1] : T[i] - T[i-1]
-    #
-    #     r, v = universalkepler(r, v, dt, μ)
-    #     push!(rf, r)
-    #     push!(vf, v)
-    # end
-    # should be able to use ODEProblem to directly get the times I want
+end
+
+function _propagate_numerical(r, v, T, totalTime, input::Numerical_OplIn)
     ode_t = (zero(totalTime), totalTime)
     RT = promote_type(
         Float64,
@@ -160,6 +175,4 @@ function propagate(input::Numerical_OplIn)
 
     # Construct output
     return _constructoutput(rf, vf, T, input)
-
-    # return [rf; vf]
 end
