@@ -2,11 +2,15 @@ module OrbitPropagationLibrary
 
 using OrbitPropagationLibrarySOFA
 using OrbitPropagationLibraryNRLMSIS
-using DifferentialEquations
+using OrdinaryDiffEqTsit5
+using OrdinaryDiffEqVerner
+using ForwardDiff
 using StaticArrays
 using DataFrames
 using LinearAlgebra
 using SparseArrays
+
+export Tsit5, Vern7, Vern8, Vern9
 
 include("Utils.jl")
 include("TypeDefs.jl")

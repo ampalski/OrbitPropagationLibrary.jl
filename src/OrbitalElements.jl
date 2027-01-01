@@ -61,7 +61,7 @@ function _state_to_classical(r::AbstractVector, v::AbstractVector)
     h = cross(r, v)
     #
     #node vector
-    n = cross([0.0, 0.0, 1], h)
+    n = cross(SA[0.0, 0.0, 1.0], h)
     e = ((vn^2 - μ / rn) * r - dot(r, v) * v) / μ
     ecc = norm(e)
 
@@ -73,7 +73,7 @@ function _state_to_classical(r::AbstractVector, v::AbstractVector)
     i = acos(h[3] / norm(h))
     raan = acos(n[1] / norm(n))
     argp = acos(dot(n, e) / norm(n) / ecc)
-    trueAnom = acos(clamp(dot(e, r) / ecc / rn, -1.0, 1.0))
+    trueAnom = acos(clamp(dot(e, r) / ecc / rn, -one(ecc), one(ecc)))
 
     if n[2] < 0
         raan = 2 * pi - raan

@@ -51,13 +51,34 @@ function propagate(input::OplIn)
     end
 end
 
-function propagate(input::TwoBody_OplIn)
-    # make sure output time is past input time
-    tf = input.output.finalTime
-    if tf.system != input.state0.epoch.system
-        t0 = convert_jd(input.state0.epoch, tf.system)
+function _output_times(dt::Real, totalTime::Real)
+    if dt > 0
+        RT = promote_type(Float64, typeof(dt), typeof(totalTime))
+        n = floor(Int, totalTime / dt)
+        T = Vector{RT}(undef, n)
+        @inbounds for k in 1:n
+            T[k] = k * dt
+        end
+        if isempty(T)
+            push!(T, convert(RT, totalTime))
+        elseif T[end] >= totalTime
+            T[end] = convert(RT, totalTime)
+        else
+            push!(T, convert(RT, totalTime))
+        end
+        return T
     else
-        t0 = input.state0.epoch
+        return [totalTime]
+    end
+end
+
+function propagate(input::TwoBody_OplIn)
+    _validate_stm_frames(input.state0, input.output)
+    # make sure output time is past input time
+    tf = _as_jdate(input.output.finalTime)
+    t0 = _as_jdate(input.state0.epoch)
+    if tf.system != t0.system
+        t0 = convert_jd(t0, tf.system)
     end
 
     totalTime = 86400.0 * ((tf.epoch[1] - t0.epoch[1]) + (tf.epoch[2] - t0.epoch[2]))
@@ -66,45 +87,51 @@ function propagate(input::TwoBody_OplIn)
     end
 
     # Convert input to whatever Universal expects
-    if input.output.Δt > 0
-        dt = input.output.Δt
-        T = collect(dt:dt:totalTime)
-        if T[end] != totalTime
-            push!(T, totalTime)
-        end
+    T = _output_times(input.output.Δt, totalTime)
+    if :stm in input.output.outputs
+        s0 = _seed_stm(input.state0.state)
+        return _propagate_twobody(s0[pos_inds], s0[vel_inds], T, t0, input)
     else
-        T = [totalTime]
+        r = input.state0.state[pos_inds]
+        v = input.state0.state[vel_inds]
+        if input.state0.frame != :J2000
+            r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
+        end
+        return _propagate_twobody(r, v, T, t0, input)
     end
-    rf = Vector{SVector{3, Float64}}()
-    vf = Vector{SVector{3, Float64}}()
-    r = SA[input.state0.state[1:3]...]
-    v = SA[input.state0.state[4:6]...]
-    if input.state0.frame != :J2000
-        converted_state = convert_state([r; v], input.state0.frame, :J2000, t0)
-        r = SA[converted_state[1:3]...]
-        v = SA[converted_state[4:6]...]
-    end
+end
+
+function _propagate_twobody(r, v, T, t0, input::TwoBody_OplIn)
+    RT = promote_type(Float64, eltype(r), eltype(v), eltype(t0), eltype(T))
+    r = SVector{3, RT}(r)
+    v = SVector{3, RT}(v)
+    rf = Vector{SVector{3, RT}}(undef, length(T))
+    vf = Vector{SVector{3, RT}}(undef, length(T))
     for i in eachindex(T)
         dt = i == 1 ? T[1] : T[i] - T[i - 1]
 
         r, v = universalkepler(r, v, dt, μ)
-        push!(rf, r)
-        push!(vf, v)
+        rf[i] = r
+        vf[i] = v
     end
 
-    # Construct output
-    return _constructoutput(rf, vf, T, input)
-
-    # return [rf; vf]
+    # Construct output (build EOP table for dense ITRF/PEF output grids)
+    eop_tbl = if (input.output.frame == :ITRF || input.output.frame == :PEF) &&
+            length(T) > 4 && eltype(input.state0.epoch) === Float64
+        _build_eop_table(input.state0.epoch, T[end])
+    else
+        nothing
+    end
+    return _constructoutput(rf, vf, T, input, eop_tbl)
 end
 
 function propagate(input::Numerical_OplIn)
+    _validate_stm_frames(input.state0, input.output)
     # make sure output time is past input time
-    tf = input.output.finalTime
-    if tf.system != input.state0.epoch.system
-        t0 = convert_jd(input.state0.epoch, tf.system)
-    else
-        t0 = input.state0.epoch
+    tf = _as_jdate(input.output.finalTime)
+    t0 = _as_jdate(input.state0.epoch)
+    if tf.system != t0.system
+        t0 = convert_jd(t0, tf.system)
     end
 
     totalTime = 86400.0 * ((tf.epoch[1] - t0.epoch[1]) + (tf.epoch[2] - t0.epoch[2]))
@@ -112,44 +139,68 @@ function propagate(input::Numerical_OplIn)
         error("Output time is before input time")
     end
 
-    if input.output.Δt > 0
-        dt = input.output.Δt
-        T = collect(dt:dt:totalTime)
-        if T[end] != totalTime
-            push!(T, totalTime)
-        end
+    T = _output_times(input.output.Δt, totalTime)
+    if :stm in input.output.outputs
+        s0 = _seed_stm(input.state0.state)
+        return _propagate_numerical(s0[pos_inds], s0[vel_inds], T, totalTime, input)
     else
-        T = [totalTime]
+        r = input.state0.state[pos_inds]
+        v = input.state0.state[vel_inds]
+        if input.state0.frame != :J2000
+            r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
+        end
+        return _propagate_numerical(r, v, T, totalTime, input)
     end
-    r = input.state0.state[pos_inds]
-    v = input.state0.state[vel_inds]
-    if input.state0.frame != :J2000
-        r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
+end
+
+function _propagate_numerical(r, v, T, totalTime, input::Numerical_OplIn)
+    ode_t = (zero(totalTime), totalTime)
+    RT = promote_type(
+        Float64,
+        eltype(r),
+        eltype(v),
+        eltype(input.state0.epoch),
+        eltype(input.options),
+        typeof(totalTime),
+    )
+    msis_ws = input.options.drag ? getMsisWorkspace(RT) : nothing
+    grav_ws = input.options.non_spherical ?
+        _GravityWorkspace(RT, input.options.degree, input.options.order) : nothing
+    prop_cache = _build_propagation_cache(
+        input.state0.epoch,
+        totalTime,
+        input.options,
+        input.output.frame,
+    )
+    p = (input.state0.epoch, input.options, msis_ws, grav_ws, prop_cache)
+    u0 = SVector{6, RT}(r[1], r[2], r[3], v[1], v[2], v[3])
+    prob = ODEProblem(force_model, u0, ode_t, p)
+    alg = input.options.solver
+    rtol = input.options.reltol
+    atol = input.options.abstol
+    sol_u = if input.output.Δt > 0
+        solve(prob, alg, reltol = rtol, abstol = atol, saveat = T).u
+    else
+        solve(
+            prob,
+            alg,
+            reltol = rtol,
+            abstol = atol,
+            save_everystep = false,
+            save_start = false,
+        ).u
     end
-    # for i in eachindex(T)
-    #     dt = i == 1 ? T[1] : T[i] - T[i-1]
-    #
-    #     r, v = universalkepler(r, v, dt, μ)
-    #     push!(rf, r)
-    #     push!(vf, v)
-    # end
-    # should be able to use ODEProblem to directly get the times I want
-    ode_t = (0, totalTime)
-    opts = (input.state0.epoch, input.options)
-    prob = ODEProblem(force_model, [r; v], ode_t, opts)
-    # sol = solve(prob, Tsit5(), reltol=1e-12, abstol=1e-12, saveat=dt)
-    sol = solve(prob, Tsit5(), reltol = 1.0e-12, abstol = 1.0e-12).(T)
-    #need to test the saveat version against using the solution as a function
-    xn = length(sol)
-    rf = Vector{SVector{3, Float64}}(undef, xn)
-    vf = Vector{SVector{3, Float64}}(undef, xn)
-    for (ind, x) in enumerate(sol)
+    xn = length(sol_u)
+    RT_sol = eltype(eltype(sol_u))
+    rf = Vector{SVector{3, RT_sol}}(undef, xn)
+    vf = Vector{SVector{3, RT_sol}}(undef, xn)
+    @inbounds for ind in eachindex(sol_u)
+        x = sol_u[ind]
         rf[ind] = x[pos_inds]
         vf[ind] = x[vel_inds]
     end
 
     # Construct output
-    return _constructoutput(rf, vf, T, input)
-
-    # return [rf; vf]
+    eop_tbl = prop_cache === nothing ? nothing : prop_cache.eop
+    return _constructoutput(rf, vf, T, input, eop_tbl)
 end

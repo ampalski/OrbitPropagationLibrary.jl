@@ -11,11 +11,29 @@ Propagate an orbit state according to 2-body dynamics
 - `mu`: Gravitational parameter, with units consistent with the other inputs
 """
 function universalkepler(
-        r0::SVector{3, Float64},
-        v0::SVector{3, Float64},
-        dt::Float64,
-        mu::Float64,
+        r0::AbstractVector{<:Real},
+        v0::AbstractVector{<:Real},
+        dt::Real,
+        mu::Real,
     )
+    if length(r0) != 3 || length(v0) != 3
+        error("Position and velocity vectors must be of length 3")
+    end
+    return universalkepler(
+        SVector{3}(r0[1], r0[2], r0[3]),
+        SVector{3}(v0[1], v0[2], v0[3]),
+        dt,
+        mu,
+    )
+end
+
+function universalkepler(
+        r0::SVector{3, <:Real},
+        v0::SVector{3, <:Real},
+        dt::Real,
+        mu::Real,
+    )
+    T = promote_type(Float64, eltype(r0), eltype(v0), typeof(dt), typeof(mu))
 
     r0n = norm(r0)
     v0n = norm(v0)
@@ -34,7 +52,6 @@ function universalkepler(
         s = 0.5 * acot(3 * sqrt(mu / (p^3)) * dt)
         w = atan((tan(s))^(1 / 3))
         ChiOld = sqrt(p) * 2 * cot(2 * w)
-        alpha = 0
     else #hyperbolic
         a = 1 / alpha
         ChiOld = sign(dt) * sqrt(-a)
@@ -44,12 +61,12 @@ function universalkepler(
         )
     end
 
-    Chi = 999.0
+    Chi = ChiOld
     ktr = 0
-    c2 = 0.0
-    c3 = 0.0
-    Psi = 0.0
-    r = 0.0
+    c2 = zero(T)
+    c3 = zero(T)
+    Psi = zero(T)
+    r = zero(T)
 
     while true
         Psi = ChiOld * ChiOld * alpha
@@ -59,13 +76,17 @@ function universalkepler(
             temp * ChiOld^2 * c2 - r0n * ChiOld * (1 - Psi * c3)
         Chi = ChiOld + dChir / r
 
-        if abs(Chi - ChiOld) < 1.0e-6 || ktr > 100
+        if abs(Chi - ChiOld) < 1.0e-12 || ktr > 100
             break
         end
 
         ChiOld = Chi
         ktr += 1
     end
+
+    Psi = Chi * Chi * alpha
+    (c2, c3) = _findc2c3(Psi)
+    r = Chi^2 * c2 + temp * Chi * (1 - Psi * c3) + r0n * (1 - Psi * c2)
 
     Chisq = Chi * Chi
     f = 1 - Chisq / r0n * c2
@@ -80,21 +101,18 @@ function universalkepler(
 
 end
 
-function _findc2c3(Psi)
-
+function _findc2c3(Psi::Real)
     if Psi > 1.0e-6
         rtPsi = sqrt(Psi)
         c2 = (1 - cos(rtPsi)) / Psi
         c3 = (rtPsi - sin(rtPsi)) / sqrt(Psi^3)
+    elseif Psi < -1.0e-6
+        rtPsi = sqrt(-Psi)
+        c2 = (1 - cosh(rtPsi)) / Psi
+        c3 = (sinh(rtPsi) - rtPsi) / sqrt((-Psi)^3)
     else
-        if Psi < -1.0e-6
-            rtPsi = sqrt(-Psi)
-            c2 = (1 - cosh(rtPsi)) / Psi
-            c3 = (sinh(rtPsi) - rtPsi) / sqrt((-Psi)^3)
-        else
-            c2 = 0.5
-            c3 = 1 / 6
-        end
+        c2 = 0.5 - Psi / 24.0 + (Psi * Psi) / 720.0
+        c3 = 1.0 / 6.0 - Psi / 120.0 + (Psi * Psi) / 5040.0
     end
 
     return (c2, c3)

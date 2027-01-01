@@ -1,35 +1,57 @@
-function wrapto2pi(input::Float64)
+struct _STMTag end
+
+@inline function _seed_stm(state::SVector{6, T}) where {T <: Real}
+    PT = promote_type(Float64, T)
+    z = zero(PT)
+    o = one(PT)
+    return SVector{6, ForwardDiff.Dual{_STMTag, PT, 6}}(
+        ForwardDiff.Dual{_STMTag}(convert(PT, state[1]), o, z, z, z, z, z),
+        ForwardDiff.Dual{_STMTag}(convert(PT, state[2]), z, o, z, z, z, z),
+        ForwardDiff.Dual{_STMTag}(convert(PT, state[3]), z, z, o, z, z, z),
+        ForwardDiff.Dual{_STMTag}(convert(PT, state[4]), z, z, z, o, z, z),
+        ForwardDiff.Dual{_STMTag}(convert(PT, state[5]), z, z, z, z, o, z),
+        ForwardDiff.Dual{_STMTag}(convert(PT, state[6]), z, z, z, z, z, o),
+    )
+end
+
+@inline _strip_stm_type(::Type{ForwardDiff.Dual{_STMTag, T, 6}}) where {T} = T
+@inline _strip_stm_type(::Type{T}) where {T <: Real} = T
+
+@inline _strip_stm(x::ForwardDiff.Dual{_STMTag, T, 6}) where {T} = ForwardDiff.value(x)
+@inline _strip_stm(x::Real) = x
+@inline _strip_stm(v::SVector{N}) where {N} = map(_strip_stm, v)
+
+@inline function _extract_stm(
+    r::SVector{3, ForwardDiff.Dual{_STMTag, T, 6}},
+    v::SVector{3, ForwardDiff.Dual{_STMTag, T, 6}},
+) where {T}
+    x = vcat(r, v)
+    return SMatrix{6, 6, T, 36}(
+        ntuple(Val(36)) do idx
+            row = mod1(idx, 6)
+            col = cld(idx, 6)
+            @inbounds ForwardDiff.partials(x[row])[col]
+        end,
+    )
+end
+
+@inline _as_jdate(jd::JDate) = jd
+@inline _as_jdate(jd::MJDate) = mjdate_to_jdate(jd)
+
+@inline function _offset_jd(jd::JDate, dt_sec::Real)
+    return JDate(SA[jd.epoch[1], jd.epoch[2] + dt_sec / 86400.0], jd.system)
+end
+
+@inline function _offset_jd(jd::MJDate, dt_sec::Real)
+    return MJDate(SA[jd.epoch[1], jd.epoch[2] + dt_sec / 86400.0], jd.system)
+end
+
+function wrapto2pi(input::Real)
     return rem2pi(input, RoundDown)
 end
 
-function wraptopi(input::Float64)
+function wraptopi(input::Real)
     return rem2pi(input, RoundNearest)
-end
-
-function cross(a::AbstractVector, b::AbstractVector)
-    if !(length(a) == length(b) == 3)
-        throw(DimensionMismatch("cross product is only defined for vectors of length 3"))
-    end
-    a1, a2, a3 = a
-    b1, b2, b3 = b
-
-    return [a2 * b3 - a3 * b2, a3 * b1 - a1 * b3, a1 * b2 - a2 * b1]
-end
-
-function dot(a::AbstractVector, b::AbstractVector)
-    if length(a) != length(b)
-        throw(DimensionMismatch("dot product requires input vectors of the same length"))
-    end
-
-    return a' * b
-end
-
-function norm(a::AbstractVector)
-    return sqrt(dot(a, a))
-end
-
-function unit(a::AbstractVector)
-    return a ./ norm(a)
 end
 
 function anglevec(r1::AbstractVector, r2::AbstractVector)
@@ -38,57 +60,55 @@ end
 
 #Requires radians
 function Rx(angle::Real)
-    c = cos(angle)
-    s = sin(angle)
+    s, c = sincos(angle)
+    z = zero(c)
+    o = one(c)
 
-    return SMatrix{3, 3, Float64}(
-        [
-            +1.0 0.0 0.0;
-            0.0 +c +s;
-            0.0 -s +c
-        ]
-    )
+    return @SMatrix [
+        o  z  z;
+        z  c  s;
+        z -s  c
+    ]
 end
 
 function _shadowfraction(r, r_sun)
-    α_umb = 0.004609793064071904 #rad
-    α_pen = 0.004695061438837353
+    return _shadowfraction(r, r_sun, r_sun - r, norm(r))
+end
 
-    # Same side of earth as sun, no shadow
-    if r' * r_sun > 0
-        return 1.0
+function _shadowfraction(r, r_sun, r_sc_sun, rn)
+    T = promote_type(Float64, eltype(r), eltype(r_sun))
+    # Same side of Earth as Sun, no shadow
+    if dot(r, r_sun) > 0
+        return one(T)
     end
-    # simplified x-y coordinates
-    ξ = anglevec(r, -r_sun)
-    rn = norm(r)
-    horiz = rn * cos(ξ)
-    vert = rn * sin(ξ)
-    # outer edge of the penumbra region
-    x = REarth / sin(α_pen)
-    pen_vert = tan(α_pen) * (x + horiz)
-    # check if outside penumbra region
-    if vert > pen_vert
-        return 1.0
+
+    # Occulting-disc shadow model (Montenbruck & Gill, Section 3.4.2, pp. 81-83)
+    ds = norm(r_sc_sun)
+
+    a = asin(RSun / ds)
+    b = asin(min(REarth / rn, one(rn)))
+    c = acos(clamp(-dot(r, r_sc_sun) / (rn * ds), -one(rn), one(rn)))
+
+    # No occultation (full sunlight)
+    if a + b <= c
+        return one(T)
     end
-    # outer edge of the umbra cone
-    y = REarth / sin(α_umb)
-    umb_vert = tan(α_pen) * (y - horiz)
-    # check if inside umbra cone
-    if vert < umb_vert
-        return 0.0
+    # Total occultation (umbra)
+    if c <= b - a
+        return zero(T)
     end
-    # fractional shadow
-    # return (vert - umb_vert) / (pen_vert - umb_vert)
-    # Below version calculates occulting discs, from Montenbruck
-    a = asin(RSun / norm(r_sun - r))
-    b = asin(REarth / rn)
-    c = acos((-r' * r_sun - r) / (rn * norm(r_sun - r)))
+    # Annular eclipse (past umbra apex, Earth disc fully inside Sun disc)
+    if c <= a - b
+        return one(T) - (b / a)^2
+    end
+
+    # Partial occultation (penumbra): |b - a| < c < a + b
     x = (c^2 + a^2 - b^2) / (2 * c)
-    y = sqrt(a^2 - x^2)
-    A = a^2 * acos(x / a) + b^2 * acos((c - x) / b) - c * y
-    return 1 - A / (π * a^2)
-    #TODO: Worth checking the simple version against the occulting discs,
-    # and verify that the conditions on Montenbruck pg 83 hold true.
+    y = sqrt(max(a^2 - x^2, zero(x)))
+    A = a^2 * acos(clamp(x / a, -one(x), one(x))) +
+        b^2 * acos(clamp((c - x) / b, -one(x), one(x))) -
+        c * y
+    return one(T) - A / (π * a^2)
 end
 
 function kronecker(a::Real, b::Real)
@@ -100,19 +120,24 @@ function kronecker(a::Real, b::Real)
 end
 
 function lla(position::AbstractVector)
-    r_delta_sat = sqrt(position[1]^2 + position[2]^2)
-    lon = atand(position[2], position[1])
-    δ = atand(position[3], r_delta_sat)
-    C = 0.0
-    lat = δ
-    lat_old = 2 * lat
-    while abs(lat - lat_old) > 1.0e-8
-        lat_old = lat
-        C = REarth / sqrt(1 - e_earth^2 * sind(lat)^2)
-        lat = atand(position[3] + C * e_earth^2 * sind(lat), r_delta_sat)
+    T = promote_type(Float64, eltype(position))
+    r_delta_sat = hypot(position[1], position[2])
+    r2d = 180.0 / pi
+    lon = atan(position[2], position[1]) * r2d
+    e2 = e_earth^2
+    lat_rad = convert(T, atan(position[3], r_delta_sat))
+    tol = 1.0e-12 * (pi / 180.0)
+    for _ in 1:100
+        lat_old = lat_rad
+        s = sin(lat_rad)
+        C = REarth / sqrt(1 - e2 * s^2)
+        lat_rad = atan(position[3] + C * e2 * s, r_delta_sat)
+        abs(lat_rad - lat_old) <= tol && break
     end
+    s, c = sincos(lat_rad)
+    C = REarth / sqrt(1 - e2 * s^2)
 
-    h = r_delta_sat / cosd(lat) - C
+    h = r_delta_sat / c - C
 
-    return lat, lon, h
+    return lat_rad * r2d, lon, h
 end
