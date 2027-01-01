@@ -72,6 +72,10 @@ function Rx(angle::Real)
 end
 
 function _shadowfraction(r, r_sun)
+    return _shadowfraction(r, r_sun, r_sun - r, norm(r))
+end
+
+function _shadowfraction(r, r_sun, r_sc_sun, rn)
     T = promote_type(Float64, eltype(r), eltype(r_sun))
     # Same side of Earth as Sun, no shadow
     if dot(r, r_sun) > 0
@@ -79,8 +83,6 @@ function _shadowfraction(r, r_sun)
     end
 
     # Occulting-disc shadow model (Montenbruck & Gill, Section 3.4.2, pp. 81-83)
-    r_sc_sun = r_sun - r
-    rn = norm(r)
     ds = norm(r_sc_sun)
 
     a = asin(RSun / ds)

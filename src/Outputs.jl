@@ -1,6 +1,8 @@
 # accept a state vector, it's frame, and the output request and frame
 # Covert to the desired elements, stash into a DataFrame
 
+const _COE_OUTPUTS = (:coe, :sma, :ecc, :inc, :Ω, :ω, :M, :ν)
+
 function _constructoutput(
     rf::AbstractVector,
     vf::AbstractVector,
@@ -9,39 +11,139 @@ function _constructoutput(
 )
     output = input.output
     jd0 = input.state0.epoch
-    # Initialize data frame
-    RT_time = eltype(T)
+    n = length(T)
     RT_state = _strip_stm_type(
-        promote_type(eltype(eltype(rf)), eltype(eltype(vf)), eltype(jd0), RT_time),
+        promote_type(eltype(eltype(rf)), eltype(eltype(vf)), eltype(jd0), eltype(T)),
     )
-    df = DataFrame()
-    df[!, :time] = RT_time[]
-    for col in output.outputs
-        df[!, col] = _getoutputtype(col, RT_state)
-    end
 
-    # Build each data type
-    for i in eachindex(T)
-        if output.frame != :J2000
-            #make and r and v, jd on the time
+    # Convert to requested output frame and strip STM partials once per epoch
+    r_out = Vector{SVector{3, RT_state}}(undef, n)
+    v_out = Vector{SVector{3, RT_state}}(undef, n)
+    if output.frame != :J2000
+        @inbounds for i in 1:n
             jd = _offset_jd(jd0, T[i])
             r_raw, v_raw = convert_posvel(rf[i], vf[i], :J2000, output.frame, jd)
-        else
-            r_raw = rf[i]
-            v_raw = vf[i]
+            r_out[i] = SVector{3, RT_state}(_strip_stm(r_raw))
+            v_out[i] = SVector{3, RT_state}(_strip_stm(v_raw))
         end
-        r = _strip_stm(r_raw)
-        v = _strip_stm(v_raw)
-        row = [
-            T[i],
-            (
-                col == :stm ? _extract_stm(r_raw, v_raw) : _convertoutput(r, v, col)
-                for col in output.outputs
-            )...,
-        ]
-        push!(df, row)
+    else
+        @inbounds for i in 1:n
+            r_out[i] = SVector{3, RT_state}(_strip_stm(rf[i]))
+            v_out[i] = SVector{3, RT_state}(_strip_stm(vf[i]))
+        end
     end
-    return df
+
+    # Compute classical orbital elements at most once per epoch
+    needs_coe = any(in(_COE_OUTPUTS), output.outputs)
+    coes = if needs_coe
+        cvec = Vector{SVector{7, RT_state}}(undef, n)
+        @inbounds for i in 1:n
+            cvec[i] = SVector{7, RT_state}(_state_to_classical(r_out[i], v_out[i]))
+        end
+        cvec
+    else
+        nothing
+    end
+
+    # Build preallocated typed columns
+    cols = Vector{Pair{Symbol, AbstractVector}}(undef, 1 + length(output.outputs))
+    cols[1] = :time => collect(T)
+    for (k, col) in enumerate(output.outputs)
+        cols[k + 1] = col => _build_output_column(col, r_out, v_out, rf, vf, coes, RT_state)
+    end
+    return DataFrame(cols; copycols = false)
+end
+
+function _build_output_column(
+    col::Symbol,
+    r_out::Vector{SVector{3, RT}},
+    v_out::Vector{SVector{3, RT}},
+    rf::AbstractVector,
+    vf::AbstractVector,
+    coes,
+    ::Type{RT},
+) where {RT <: Real}
+    n = length(r_out)
+    if col == :pos
+        return r_out
+    elseif col == :vel
+        return v_out
+    elseif col == :state
+        out = Vector{SVector{6, RT}}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = vcat(r_out[i], v_out[i])
+        end
+        return out
+    elseif col == :x
+        out = Vector{RT}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = r_out[i][1]
+        end
+        return out
+    elseif col == :y
+        out = Vector{RT}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = r_out[i][2]
+        end
+        return out
+    elseif col == :z
+        out = Vector{RT}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = r_out[i][3]
+        end
+        return out
+    elseif col == :vx
+        out = Vector{RT}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = v_out[i][1]
+        end
+        return out
+    elseif col == :vy
+        out = Vector{RT}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = v_out[i][2]
+        end
+        return out
+    elseif col == :vz
+        out = Vector{RT}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = v_out[i][3]
+        end
+        return out
+    elseif col == :coe
+        return coes::Vector{SVector{7, RT}}
+    elseif col == :sma
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 1)
+    elseif col == :ecc
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 2)
+    elseif col == :inc
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 3)
+    elseif col == :Ω
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 4)
+    elseif col == :ω
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 5)
+    elseif col == :M
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 6)
+    elseif col == :ν
+        return _extract_coe_component(coes::Vector{SVector{7, RT}}, 7)
+    elseif col == :stm
+        out = Vector{SMatrix{6, 6, RT, 36}}(undef, n)
+        @inbounds for i in 1:n
+            out[i] = _extract_stm(rf[i], vf[i])
+        end
+        return out
+    else
+        error("$(col) is not a valid output selection.")
+    end
+end
+
+function _extract_coe_component(coes::Vector{SVector{7, RT}}, idx::Int) where {RT <: Real}
+    n = length(coes)
+    out = Vector{RT}(undef, n)
+    @inbounds for i in 1:n
+        out[i] = coes[i][idx]
+    end
+    return out
 end
 
 function _getoutputtype(type::Symbol, ::Type{RT} = Float64) where {RT <: Real}

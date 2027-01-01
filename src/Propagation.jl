@@ -158,17 +158,29 @@ function _propagate_numerical(r, v, T, totalTime, input::Numerical_OplIn)
         typeof(totalTime),
     )
     msis_ws = input.options.drag ? getMsisWorkspace(RT) : nothing
-    p = (input.state0.epoch, input.options, msis_ws)
+    grav_ws = input.options.non_spherical ?
+        _GravityWorkspace(RT, input.options.degree, input.options.order) : nothing
+    p = (input.state0.epoch, input.options, msis_ws, grav_ws)
     u0 = SVector{6, RT}(r[1], r[2], r[3], v[1], v[2], v[3])
     prob = ODEProblem(force_model, u0, ode_t, p)
-    # sol = solve(prob, Tsit5(), reltol=1e-12, abstol=1e-12, saveat=dt)
-    sol = solve(prob, Tsit5(), reltol = 1.0e-12, abstol = 1.0e-12).(T)
-    #need to test the saveat version against using the solution as a function
-    xn = length(sol)
-    RT_sol = eltype(eltype(sol))
+    sol_u = if input.output.Δt > 0
+        solve(prob, Tsit5(), reltol = 1.0e-12, abstol = 1.0e-12, saveat = T).u
+    else
+        solve(
+            prob,
+            Tsit5(),
+            reltol = 1.0e-12,
+            abstol = 1.0e-12,
+            save_everystep = false,
+            save_start = false,
+        ).u
+    end
+    xn = length(sol_u)
+    RT_sol = eltype(eltype(sol_u))
     rf = Vector{SVector{3, RT_sol}}(undef, xn)
     vf = Vector{SVector{3, RT_sol}}(undef, xn)
-    for (ind, x) in enumerate(sol)
+    @inbounds for ind in eachindex(sol_u)
+        x = sol_u[ind]
         rf[ind] = x[pos_inds]
         vf[ind] = x[vel_inds]
     end

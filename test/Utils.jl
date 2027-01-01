@@ -415,3 +415,76 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
     fd_area = (propagate(build_numerical_input(s0_f, opts_ap, out_cfg)).state[1] - propagate(build_numerical_input(s0_f, opts_am, out_cfg)).state[1]) / (2 * δa)
     @test [d.der for d in df_num_d.state[1]] ≈ collect(fd_area) rtol = 1.0e-4
 end
+
+@testset "Gravity workspace, saveat, and output assembly" begin
+    SA = OrbitPropagationLibrary.SA
+    SVector = OrbitPropagationLibrary.SVector
+
+    r_leo = SA[-5606.7, 4117.9, 0.046]
+
+    # Normalized _GravityWorkspace matches direct _nonsph_accel and is zero-allocation
+    ws20 = OrbitPropagationLibrary._GravityWorkspace(Float64, 20, 20)
+    a_ws = OrbitPropagationLibrary._nonsph_accel(r_leo, ws20)
+    a_direct = OrbitPropagationLibrary._nonsph_accel(r_leo, 20, 20)
+    @test a_ws == a_direct
+    @test (@allocated OrbitPropagationLibrary._nonsph_accel(r_leo, ws20)) == 0
+
+    # Edge cases: degree < 2, order == 0, order < degree, order > degree
+    @test OrbitPropagationLibrary._nonsph_accel(r_leo, 0, 0) == SA[0.0, 0.0, 0.0]
+    @test OrbitPropagationLibrary._nonsph_accel(r_leo, 1, 1) == SA[0.0, 0.0, 0.0]
+    @test OrbitPropagationLibrary._nonsph_accel(r_leo, 4, 0) ==
+        OrbitPropagationLibrary._nonsph_accel(r_leo, OrbitPropagationLibrary._GravityWorkspace(Float64, 4, 0))
+    @test OrbitPropagationLibrary._nonsph_accel(r_leo, 4, 10) ==
+        OrbitPropagationLibrary._nonsph_accel(r_leo, 4, 4)
+
+    # High-degree (100 and 200) normalized recursion stays finite without overflow
+    a100 = OrbitPropagationLibrary._nonsph_accel(r_leo, 100, 100)
+    a200 = OrbitPropagationLibrary._nonsph_accel(r_leo, 200, 200)
+    @test all(isfinite, a100)
+    @test all(isfinite, a200)
+    @test isapprox(a200, a100, rtol = 1.0e-4)
+
+    # Dual-type fallback when calling a Float64 workspace with Dual position
+    r_leo_d = SA[_TestDual(-5606.7, 1.0), _TestDual(4117.9, 0.0), _TestDual(0.046, 0.0)]
+    a_d_ws = OrbitPropagationLibrary._nonsph_accel(r_leo_d, ws20)
+    a_d_direct = OrbitPropagationLibrary._nonsph_accel(r_leo_d, 20, 20)
+    @test a_d_ws isa SVector{3, _TestDual}
+    @test [v.val for v in a_d_ws] == [v.val for v in a_d_direct]
+    @test [v.der for v in a_d_ws] == [v.der for v in a_d_direct]
+
+    # saveat / save_everystep parity across Δt > 0, Δt = -1, totalTime == 0, and Dual finalTime
+    jd0 = JDate(SA[2458859.0, 0.0], :UTC)
+    jdf = JDate(SA[2458859.0, 1800.0 / 86400.0], :UTC)
+    x0 = SA[6800.0, 1000.0, 500.0, -1.0, 7.5, 1.2]
+    s0 = build_cartesian_state(x0, jd0, :J2000)
+    opts = build_numerical_options(use_non_spherical = true, degree = 8, order = 8)
+
+    df_final = propagate(build_numerical_input(s0, opts, build_base_output(-1.0, [:state], :J2000, jdf)))
+    df_multi = propagate(build_numerical_input(s0, opts, build_base_output(600.0, [:state, :pos, :vel, :x, :y, :z, :vx, :vy, :vz, :coe, :sma, :ecc, :inc, :Ω, :ω, :M, :ν], :J2000, jdf)))
+    @test size(df_multi, 1) == 3
+    @test df_multi.time == [600.0, 1200.0, 1800.0]
+    @test df_multi.state[end] ≈ df_final.state[1] atol = 1.0e-11
+    @test df_multi.pos[1] == df_multi.state[1][SA[1, 2, 3]]
+    @test df_multi.vel[1] == df_multi.state[1][SA[4, 5, 6]]
+    @test df_multi.sma[2] == df_multi.coe[2][1]
+    @test df_multi.ν[3] == df_multi.coe[3][7]
+
+    # Non-J2000 multi-column output with non-dividing Δt
+    df_itrf = propagate(build_numerical_input(s0, opts, build_base_output(700.0, [:state, :sma, :ecc], :ITRF, jdf)))
+    @test size(df_itrf, 1) == 3
+    @test df_itrf.time[1] == 700.0 && df_itrf.time[2] == 1400.0 && df_itrf.time[3] ≈ 1800.0
+    @test df_itrf.state[end] ≈ convert_state(df_final.state[1], :J2000, :ITRF, jdf) atol = 1.0e-8
+
+    # Zero propagation duration (totalTime == 0) for both Δt = -1 and Δt > 0
+    df_z1 = propagate(build_numerical_input(s0, opts, build_base_output(-1.0, [:state], :J2000, jd0)))
+    df_z2 = propagate(build_numerical_input(s0, opts, build_base_output(60.0, [:state], :J2000, jd0)))
+    @test size(df_z1, 1) == 1 && df_z1.state[1] == x0
+    @test size(df_z2, 1) == 1 && df_z2.state[1] == x0
+
+    # Numerical propagation with Dual finalTime preserves time derivative
+    jdf_d = JDate(SA[jd0.epoch[1], _TestDual(jd0.epoch[2] + 600.0 / 86400.0, 1.0 / 86400.0)], jd0.system)
+    df_dt_fin = propagate(build_numerical_input(s0, opts, build_base_output(-1.0, [:state], :J2000, jdf_d)))
+    df_dt_sa = propagate(build_numerical_input(s0, opts, build_base_output(300.0, [:state], :J2000, jdf_d)))
+    @test [v.der for v in df_dt_fin.state[1]][1:3] ≈ [v.val for v in df_dt_fin.state[1]][4:6] rtol = 1.0e-9
+    @test [v.der for v in df_dt_sa.state[end]][1:3] ≈ [v.val for v in df_dt_sa.state[end]][4:6] rtol = 1.0e-9
+end
