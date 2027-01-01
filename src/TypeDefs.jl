@@ -35,7 +35,7 @@ function build_cartesian_state(state::AbstractVector, epoch::JulianDate, frame::
     if !(frame in validFrames)
         error("Invalid coordinate frame provided.")
     end
-    if state isa SVector{6, Float64}
+    if state isa SVector{6, <:Real}
         return Cart_InitialState(state, epoch, frame)
     end
 
@@ -45,7 +45,11 @@ function build_cartesian_state(state::AbstractVector, epoch::JulianDate, frame::
         )
     end
 
-    return Cart_InitialState(SA[state...], epoch, frame)
+    return Cart_InitialState(
+        SA[state[1], state[2], state[3], state[4], state[5], state[6]],
+        epoch,
+        frame,
+    )
 end
 
 const validOutputs = [
@@ -72,11 +76,11 @@ export BaseOplOut
 # Δt governs how often output is produced. 0 uses any default values from the
 # propagator (if any), -1 produces only the final values, other positive values
 # give the timestep in seconds
-struct BaseOplOut <: OplOut
-    Δt::Float64
+struct BaseOplOut{T <: Real, J <: JulianDate} <: OplOut
+    Δt::T
     outputs::Vector{Symbol}
     frame::Symbol
-    finalTime::JulianDate
+    finalTime::J
 end
 
 export build_base_output
@@ -124,13 +128,13 @@ function build_base_output(
             error("$(output) is not a valid output selection.")
         end
     end
-    return BaseOplOut(Float64(Δt), outputs, frame, finalTime)
+    return BaseOplOut(float(Δt), outputs, frame, finalTime)
 end
 
 export TwoBody_OplIn
-struct TwoBody_OplIn <: OplIn
-    state0::InitialState
-    output::OplOut
+struct TwoBody_OplIn{S <: InitialState, O <: OplOut} <: OplIn
+    state0::S
+    output::O
 end
 
 export build_twobody_input
@@ -153,20 +157,23 @@ function build_twobody_input(state0::InitialState, output::OplOut)
 end
 
 export NumericalOptions
-struct NumericalOptions
+struct NumericalOptions{T <: Real}
     non_spherical::Bool
     third_body_moon::Bool
     third_body_sun::Bool
     thrust::Bool
     solar_radiation_pressure::Bool
     drag::Bool
-    area::Float64
-    mass::Float64
-    coefficient_of_radiation::Float64
-    coefficient_of_drag::Float64
+    area::T
+    mass::T
+    coefficient_of_radiation::T
+    coefficient_of_drag::T
     degree::Int
     order::Int
 end
+
+Base.eltype(::Type{NumericalOptions{T}}) where {T} = T
+Base.eltype(opts::NumericalOptions) = eltype(typeof(opts))
 
 # in the documentation for this function, need to include units
 export build_numerical_options
@@ -220,28 +227,36 @@ function build_numerical_options(;
         error("Geopotential model degree and order must be ≤ 200")
     end
 
+    T = promote_type(
+        Float64,
+        typeof(area),
+        typeof(mass),
+        typeof(coefficient_of_radiation),
+        typeof(coefficient_of_drag),
+    )
+
     # Build the struct
-    return NumericalOptions(
+    return NumericalOptions{T}(
         use_non_spherical,
         use_third_body_moon,
         use_third_body_sun,
         use_thrust,
         use_solar_radiation_pressure,
         use_drag,
-        area,
-        mass,
-        coefficient_of_radiation,
-        coefficient_of_drag,
+        convert(T, area),
+        convert(T, mass),
+        convert(T, coefficient_of_radiation),
+        convert(T, coefficient_of_drag),
         degree,
         order,
     )
 end
 
 export Numerical_OplIn
-struct Numerical_OplIn <: OplIn
-    state0::InitialState
-    options::NumericalOptions
-    output::OplOut
+struct Numerical_OplIn{S <: InitialState, N <: NumericalOptions, O <: OplOut} <: OplIn
+    state0::S
+    options::N
+    output::O
 end
 
 export build_numerical_input

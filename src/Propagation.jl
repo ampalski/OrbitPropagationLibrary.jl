@@ -53,11 +53,10 @@ end
 
 function propagate(input::TwoBody_OplIn)
     # make sure output time is past input time
-    tf = input.output.finalTime
-    if tf.system != input.state0.epoch.system
-        t0 = convert_jd(input.state0.epoch, tf.system)
-    else
-        t0 = input.state0.epoch
+    tf = _as_jdate(input.output.finalTime)
+    t0 = _as_jdate(input.state0.epoch)
+    if tf.system != t0.system
+        t0 = convert_jd(t0, tf.system)
     end
 
     totalTime = 86400.0 * ((tf.epoch[1] - t0.epoch[1]) + (tf.epoch[2] - t0.epoch[2]))
@@ -75,21 +74,22 @@ function propagate(input::TwoBody_OplIn)
     else
         T = [totalTime]
     end
-    rf = Vector{SVector{3, Float64}}()
-    vf = Vector{SVector{3, Float64}}()
-    r = SA[input.state0.state[1:3]...]
-    v = SA[input.state0.state[4:6]...]
+    r = input.state0.state[pos_inds]
+    v = input.state0.state[vel_inds]
     if input.state0.frame != :J2000
-        converted_state = convert_state([r; v], input.state0.frame, :J2000, t0)
-        r = SA[converted_state[1:3]...]
-        v = SA[converted_state[4:6]...]
+        r, v = convert_posvel(r, v, input.state0.frame, :J2000, t0)
     end
+    RT = promote_type(Float64, eltype(r), eltype(v), eltype(t0), eltype(T))
+    r = SVector{3, RT}(r)
+    v = SVector{3, RT}(v)
+    rf = Vector{SVector{3, RT}}(undef, length(T))
+    vf = Vector{SVector{3, RT}}(undef, length(T))
     for i in eachindex(T)
         dt = i == 1 ? T[1] : T[i] - T[i - 1]
 
         r, v = universalkepler(r, v, dt, μ)
-        push!(rf, r)
-        push!(vf, v)
+        rf[i] = r
+        vf[i] = v
     end
 
     # Construct output
@@ -100,11 +100,10 @@ end
 
 function propagate(input::Numerical_OplIn)
     # make sure output time is past input time
-    tf = input.output.finalTime
-    if tf.system != input.state0.epoch.system
-        t0 = convert_jd(input.state0.epoch, tf.system)
-    else
-        t0 = input.state0.epoch
+    tf = _as_jdate(input.output.finalTime)
+    t0 = _as_jdate(input.state0.epoch)
+    if tf.system != t0.system
+        t0 = convert_jd(t0, tf.system)
     end
 
     totalTime = 86400.0 * ((tf.epoch[1] - t0.epoch[1]) + (tf.epoch[2] - t0.epoch[2]))
@@ -134,15 +133,26 @@ function propagate(input::Numerical_OplIn)
     #     push!(vf, v)
     # end
     # should be able to use ODEProblem to directly get the times I want
-    ode_t = (0, totalTime)
-    opts = (input.state0.epoch, input.options)
-    prob = ODEProblem(force_model, [r; v], ode_t, opts)
+    ode_t = (zero(totalTime), totalTime)
+    RT = promote_type(
+        Float64,
+        eltype(r),
+        eltype(v),
+        eltype(input.state0.epoch),
+        eltype(input.options),
+        typeof(totalTime),
+    )
+    msis_ws = input.options.drag ? getMsisWorkspace(RT) : nothing
+    p = (input.state0.epoch, input.options, msis_ws)
+    u0 = SVector{6, RT}(r[1], r[2], r[3], v[1], v[2], v[3])
+    prob = ODEProblem(force_model, u0, ode_t, p)
     # sol = solve(prob, Tsit5(), reltol=1e-12, abstol=1e-12, saveat=dt)
     sol = solve(prob, Tsit5(), reltol = 1.0e-12, abstol = 1.0e-12).(T)
     #need to test the saveat version against using the solution as a function
     xn = length(sol)
-    rf = Vector{SVector{3, Float64}}(undef, xn)
-    vf = Vector{SVector{3, Float64}}(undef, xn)
+    RT_sol = eltype(eltype(sol))
+    rf = Vector{SVector{3, RT_sol}}(undef, xn)
+    vf = Vector{SVector{3, RT_sol}}(undef, xn)
     for (ind, x) in enumerate(sol)
         rf[ind] = x[pos_inds]
         vf[ind] = x[vel_inds]

@@ -2,7 +2,7 @@ module OrbitPropagationLibrary
 
 using OrbitPropagationLibrarySOFA
 using OrbitPropagationLibraryNRLMSIS
-using DifferentialEquations
+using OrdinaryDiffEqTsit5
 using StaticArrays
 using DataFrames
 using LinearAlgebra

@@ -1,8 +1,19 @@
-function wrapto2pi(input::Float64)
+@inline _as_jdate(jd::JDate) = jd
+@inline _as_jdate(jd::MJDate) = mjdate_to_jdate(jd)
+
+@inline function _offset_jd(jd::JDate, dt_sec::Real)
+    return JDate(SA[jd.epoch[1], jd.epoch[2] + dt_sec / 86400.0], jd.system)
+end
+
+@inline function _offset_jd(jd::MJDate, dt_sec::Real)
+    return MJDate(SA[jd.epoch[1], jd.epoch[2] + dt_sec / 86400.0], jd.system)
+end
+
+function wrapto2pi(input::Real)
     return rem2pi(input, RoundDown)
 end
 
-function wraptopi(input::Float64)
+function wraptopi(input::Real)
     return rem2pi(input, RoundNearest)
 end
 
@@ -12,10 +23,15 @@ end
 
 #Requires radians
 function Rx(angle::Real)
-    c = cos(angle)
-    s = sin(angle)
+    s, c = sincos(angle)
+    z = zero(c)
+    o = one(c)
 
-    return SMatrix{3, 3, Float64}([+1.0 0.0 0.0; 0.0 +c +s; 0.0 -s +c])
+    return @SMatrix [
+        o  z  z;
+        z  c  s;
+        z -s  c
+    ]
 end
 
 function _shadowfraction(r, r_sun)
@@ -64,16 +80,16 @@ function kronecker(a::Real, b::Real)
 end
 
 function lla(position::AbstractVector)
-    r_delta_sat = sqrt(position[1]^2 + position[2]^2)
+    T = promote_type(Float64, eltype(position))
+    r_delta_sat = hypot(position[1], position[2])
     lon = atand(position[2], position[1])
-    δ = atand(position[3], r_delta_sat)
-    C = 0.0
-    lat = δ
-    lat_old = 2 * lat
-    while abs(lat - lat_old) > 1.0e-8
+    lat = convert(T, atand(position[3], r_delta_sat))
+    C = REarth / sqrt(1 - e_earth^2 * sind(lat)^2)
+    for _ in 1:100
         lat_old = lat
         C = REarth / sqrt(1 - e_earth^2 * sind(lat)^2)
         lat = atand(position[3] + C * e_earth^2 * sind(lat), r_delta_sat)
+        abs(lat - lat_old) <= 1.0e-8 && break
     end
 
     h = r_delta_sat / cosd(lat) - C

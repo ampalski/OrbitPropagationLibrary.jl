@@ -1,18 +1,20 @@
 # Will need to pass options, if not the whole input, through p
 function force_model(x, p, t)
-    accel = SA[0.0, 0, 0]
     jd0 = p[1]
     opts = p[2]
-    jd = JDate(SA[jd0.epoch[1], jd0.epoch[2] + t / 86400.0], jd0.system)
-    r_sun = SA[0.0, 0, 0]
-    r_sc_sun = SA[0.0, 0, 0]
+    msis_ws = length(p) >= 3 ? p[3] : nothing
+    T = promote_type(Float64, eltype(x), eltype(jd0), eltype(opts), typeof(t))
+    accel = zero(SVector{3, T})
+    jd = _offset_jd(jd0, t)
+    r_sun = zero(SVector{3, T})
+    r_sc_sun = zero(SVector{3, T})
 
     if opts.non_spherical || opts.drag
-        P = SMatrix{3, 3}(mod2j200076_matrix(jd))
-        N = SMatrix{3, 3}(tod2mod76_matrix(jd))
-        R = SMatrix{3, 3}(pef2tod76_matrix(jd))
-        W = SMatrix{3, 3}(itrf2pef76_matrix(jd))
-        pos_ecef = W' * R' * N' * P' * @view x[1:3]
+        P = mod2j200076_matrix(jd)
+        N = tod2mod76_matrix(jd)
+        R = pef2tod76_matrix(jd)
+        W = itrf2pef76_matrix(jd)
+        pos_ecef = W' * R' * N' * P' * x[pos_inds]
     end
 
     if opts.third_body_sun || opts.solar_radiation_pressure
@@ -50,7 +52,9 @@ function force_model(x, p, t)
         lat, lon, alt = lla(pos_ecef)
 
         # Density
-        ρ = getDensity(jd, lat, lon, alt)
+        ρ = msis_ws === nothing ?
+            getDensity(jd, lat, lon, alt) :
+            getDensity(jd, lat, lon, alt, msis_ws)
 
         v2 = vel_ecef' * vel_ecef
         a_drag = -0.5 *
@@ -76,7 +80,7 @@ function _sun_pos(JD)
     JDTDB = convert_jd(JD, :TDB)
     AS2RAD = 2.0 * pi / 360 / 3600
     epsilon = 23.43929111 * pi / 180.0 # Obliquity of J2000 ecliptic
-    T = ((JDTDB.epoch[1] - 2451545.0) + JDTDB.epoch[2]) / 36525
+    T = juliancentury(_as_jdate(JDTDB))
 
     temp = 282.94 * pi / 180
     M = 357.5256 + 35999.049 * T
@@ -85,7 +89,7 @@ function _sun_pos(JD)
     λs += temp + M
     rs = 1.0e6 * (149.619 - 2.499 * cos(M) - 0.021 * cos(2 * M))
 
-    pos = rs * Rx(-epsilon) * [cos(λs), sin(λs), 0.0]
+    pos = rs * Rx(-epsilon) * SA[cos(λs), sin(λs), zero(λs)]
 
     return pos
 end
@@ -149,7 +153,7 @@ end
 # From Montenbruck & Gill's "Satellite Orbits"
 function _moon_pos(JD)
     JDTDB = convert_jd(JD, :TDB)
-    T = ((JDTDB.epoch[1] - 2451545.0) + JDTDB.epoch[2]) / 36525
+    T = juliancentury(_as_jdate(JDTDB))
     epsilon = 23.43929111 * pi / 180.0 # Obliquity of J2000 ecliptic
     AS2RAD = 2.0 * pi / 360 / 3600
 
@@ -203,18 +207,19 @@ function _moon_pos(JD)
         152 * cos(l + lp - 2 * D)
 
     # Position
-    pos = rm * Rx(-epsilon) * [cos(λm) * cos(βm), sin(λm) * cos(βm), sin(βm)]
+    pos = rm * Rx(-epsilon) * SA[cos(λm) * cos(βm), sin(λm) * cos(βm), sin(βm)]
 
     return pos
 end
 
 function _srpaccel(r, r_sun, opts)
+    T = promote_type(Float64, eltype(r), eltype(r_sun), eltype(opts))
     # Check for umbra & penumbra conditions
     r_sc_sun = r_sun - r
     shadow_val = _shadowfraction(r, r_sun)
     # If umbra, return zeros
     if shadow_val == 0.0
-        return zeros(3)
+        return zero(SVector{3, T})
     end
     p_srp = 1367.0 / 3.0e8 # W*s/m3
     a_srp = -p_srp *
@@ -242,11 +247,12 @@ end
 function _nonsph_accel(pos::AbstractVector, degree::Int, order::Int)
     lmax = degree
     mmax = order
+    T = promote_type(Float64, eltype(pos))
     r = norm(pos)
-    V = spzeros(lmax + 3, mmax + 3)
-    W = spzeros(lmax + 3, mmax + 3)
+    V = spzeros(T, lmax + 3, mmax + 3)
+    W = spzeros(T, lmax + 3, mmax + 3)
     V[1, 1] = REarth / r
-    W[1, 1] = 0.0
+    W[1, 1] = zero(T)
 
     # Zonals
     Rr2 = V[1, 1] / r
@@ -270,9 +276,9 @@ function _nonsph_accel(pos::AbstractVector, degree::Int, order::Int)
     end
 
     #Calculate accelerations
-    ax = 0.0
-    ay = 0.0
-    az = 0.0
+    ax = zero(T)
+    ay = zero(T)
+    az = zero(T)
 
     for m in mmax:-1:0
         # backwards to try to fix precision stuff

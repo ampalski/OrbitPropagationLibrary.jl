@@ -10,20 +10,20 @@ function _constructoutput(
     output = input.output
     jd0 = input.state0.epoch
     # Initialize data frame
+    RT_time = eltype(T)
+    RT_state = promote_type(eltype(eltype(rf)), eltype(eltype(vf)), eltype(jd0), RT_time)
     df = DataFrame()
-    df[!, :time] = Float64[]
+    df[!, :time] = RT_time[]
     for col in output.outputs
-        df[!, col] = _getoutputtype(col)
+        df[!, col] = _getoutputtype(col, RT_state)
     end
 
     # Build each data type
     for i in eachindex(T)
         if output.frame != :J2000
             #make and r and v, jd on the time
-            jd = JDate(SA[jd0.epoch[1], (jd0.epoch[2] + T[i] / 86400.0)], jd0.system)
-            converted_state = convert_state([rf[i]; vf[i]], :J2000, output.frame, jd)
-            r = converted_state[1:3]
-            v = converted_state[4:6]
+            jd = _offset_jd(jd0, T[i])
+            r, v = convert_posvel(rf[i], vf[i], :J2000, output.frame, jd)
         else
             r = rf[i]
             v = vf[i]
@@ -34,31 +34,31 @@ function _constructoutput(
     return df
 end
 
-function _getoutputtype(type::Symbol)
+function _getoutputtype(type::Symbol, ::Type{RT} = Float64) where {RT <: Real}
     if type == :x || type == :y || type == :z
-        return Float64[]
+        return RT[]
     elseif type == :vx || type == :vy || type == :vz
-        return Float64[]
+        return RT[]
     elseif type == :state
-        return Vector{SVector{6, Float64}}()
+        return Vector{SVector{6, RT}}()
     elseif type == :coe
-        return Vector{SVector{7, Float64}}()
+        return Vector{SVector{7, RT}}()
     elseif type == :pos || type == :vel
-        return Vector{SVector{3, Float64}}()
+        return Vector{SVector{3, RT}}()
     elseif type == :sma || type == :ecc || type == :inc || type == :Ω
-        return Float64[]
+        return RT[]
     elseif type == :ω || type == :M || type == :ν
-        return Float64[]
+        return RT[]
     end
 end
 
 function _convertoutput(rf, vf, type)
     if type == :pos
-        return SA[rf...]
+        return SVector{3}(rf)
     elseif type == :vel
-        return SA[vf...]
+        return SVector{3}(vf)
     elseif type == :state
-        return SA[vcat(rf, vf)...]
+        return vcat(SVector{3}(rf), SVector{3}(vf))
     elseif type == :x
         return rf[1]
     elseif type == :y
