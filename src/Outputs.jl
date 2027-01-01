@@ -8,6 +8,7 @@ function _constructoutput(
     vf::AbstractVector,
     T::AbstractVector,
     input::OplIn,
+    eop_tbl = nothing,
 )
     output = input.output
     jd0 = input.state0.epoch
@@ -19,17 +20,37 @@ function _constructoutput(
     # Convert to requested output frame and strip STM partials once per epoch
     r_out = Vector{SVector{3, RT_state}}(undef, n)
     v_out = Vector{SVector{3, RT_state}}(undef, n)
-    if output.frame != :J2000
+    if output.frame == :J2000
+        @inbounds for i in 1:n
+            r_out[i] = SVector{3, RT_state}(_strip_stm(rf[i]))
+            v_out[i] = SVector{3, RT_state}(_strip_stm(vf[i]))
+        end
+    elseif output.frame == :ITRF && eop_tbl !== nothing && n > 4
+        @inbounds for i in 1:n
+            ti = T[i]
+            jd = _offset_jd(jd0, ti)
+            Q_pef, W, _ = _eval_eop(eop_tbl, ti, jd)
+            r_pef = Q_pef' * rf[i]
+            v_pef = Q_pef' * vf[i] - cross(ω_earth, r_pef)
+            r_out[i] = SVector{3, RT_state}(_strip_stm(W' * r_pef))
+            v_out[i] = SVector{3, RT_state}(_strip_stm(W' * v_pef))
+        end
+    elseif output.frame == :PEF && eop_tbl !== nothing && n > 4
+        @inbounds for i in 1:n
+            ti = T[i]
+            jd = _offset_jd(jd0, ti)
+            Q_pef, _, _ = _eval_eop(eop_tbl, ti, jd)
+            r_pef = Q_pef' * rf[i]
+            v_pef = Q_pef' * vf[i] - cross(ω_earth, r_pef)
+            r_out[i] = SVector{3, RT_state}(_strip_stm(r_pef))
+            v_out[i] = SVector{3, RT_state}(_strip_stm(v_pef))
+        end
+    else
         @inbounds for i in 1:n
             jd = _offset_jd(jd0, T[i])
             r_raw, v_raw = convert_posvel(rf[i], vf[i], :J2000, output.frame, jd)
             r_out[i] = SVector{3, RT_state}(_strip_stm(r_raw))
             v_out[i] = SVector{3, RT_state}(_strip_stm(v_raw))
-        end
-    else
-        @inbounds for i in 1:n
-            r_out[i] = SVector{3, RT_state}(_strip_stm(rf[i]))
-            v_out[i] = SVector{3, RT_state}(_strip_stm(vf[i]))
         end
     end
 

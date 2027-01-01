@@ -122,17 +122,22 @@ end
 function lla(position::AbstractVector)
     T = promote_type(Float64, eltype(position))
     r_delta_sat = hypot(position[1], position[2])
-    lon = atand(position[2], position[1])
-    lat = convert(T, atand(position[3], r_delta_sat))
+    r2d = 180.0 / pi
+    lon = atan(position[2], position[1]) * r2d
+    e2 = e_earth^2
+    lat_rad = convert(T, atan(position[3], r_delta_sat))
+    tol = 1.0e-12 * (pi / 180.0)
     for _ in 1:100
-        lat_old = lat
-        C = REarth / sqrt(1 - e_earth^2 * sind(lat)^2)
-        lat = atand(position[3] + C * e_earth^2 * sind(lat), r_delta_sat)
-        abs(lat - lat_old) <= 1.0e-12 && break
+        lat_old = lat_rad
+        s = sin(lat_rad)
+        C = REarth / sqrt(1 - e2 * s^2)
+        lat_rad = atan(position[3] + C * e2 * s, r_delta_sat)
+        abs(lat_rad - lat_old) <= tol && break
     end
-    C = REarth / sqrt(1 - e_earth^2 * sind(lat)^2)
+    s, c = sincos(lat_rad)
+    C = REarth / sqrt(1 - e2 * s^2)
 
-    h = r_delta_sat / cosd(lat) - C
+    h = r_delta_sat / c - C
 
-    return lat, lon, h
+    return lat_rad * r2d, lon, h
 end

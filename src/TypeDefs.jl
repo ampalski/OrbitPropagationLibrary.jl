@@ -170,7 +170,7 @@ function build_twobody_input(state0::InitialState, output::OplOut)
 end
 
 export NumericalOptions
-struct NumericalOptions{T <: Real}
+struct NumericalOptions{T <: Real, A}
     non_spherical::Bool
     third_body_moon::Bool
     third_body_sun::Bool
@@ -183,9 +183,12 @@ struct NumericalOptions{T <: Real}
     coefficient_of_drag::T
     degree::Int
     order::Int
+    solver::A
+    reltol::Float64
+    abstol::Float64
 end
 
-Base.eltype(::Type{NumericalOptions{T}}) where {T} = T
+Base.eltype(::Type{<:NumericalOptions{T}}) where {T} = T
 Base.eltype(opts::NumericalOptions) = eltype(typeof(opts))
 
 # in the documentation for this function, need to include units
@@ -205,9 +208,12 @@ Builds a NumericalOptions object for the given key word options.
 * `area::Real=1.0`: Average area presented to solar flux and/or drag, in m²
 * `mass::Real=1000.0`: Mass of the spacecraft, in kg
 * `coefficient_of_radiation::Real=1.0`: C_R term
-* `coefficient_of_drag::Real=1.0`: C_D term
+* `coefficient_of_drag::Real=2.2`: C_D term
 * `degree::Int=20`: Maximum degree of the geopotential model, up to 200
 * `order::Int=20`: Maximum order of the geopotential model, up to 200
+* `solver=Vern8()`: ODE solver algorithm (e.g., `Vern8()`, `Vern9()`, `Vern7()`, `Tsit5()`, or any OrdinaryDiffEq algorithm)
+* `reltol::Real=1.0e-12`: Relative tolerance for adaptive ODE integration
+* `abstol::Real=1.0e-12`: Absolute tolerance for adaptive ODE integration
 
 """
 function build_numerical_options(;
@@ -223,6 +229,9 @@ function build_numerical_options(;
     coefficient_of_drag::Real = 2.2,
     degree::Int = 20,
     order::Int = 20,
+    solver = Vern8(),
+    reltol::Real = 1.0e-12,
+    abstol::Real = 1.0e-12,
 )
     # For any options turned on, check that the corresponding settings are
     # in place
@@ -239,6 +248,9 @@ function build_numerical_options(;
     if degree > 200 || order > 200
         error("Geopotential model degree and order must be ≤ 200")
     end
+    if reltol <= 0 || abstol <= 0
+        error("ODE solver tolerances (reltol and abstol) must be positive")
+    end
 
     T = promote_type(
         Float64,
@@ -249,7 +261,7 @@ function build_numerical_options(;
     )
 
     # Build the struct
-    return NumericalOptions{T}(
+    return NumericalOptions{T, typeof(solver)}(
         use_non_spherical,
         use_third_body_moon,
         use_third_body_sun,
@@ -262,6 +274,9 @@ function build_numerical_options(;
         convert(T, coefficient_of_drag),
         degree,
         order,
+        solver,
+        Float64(reltol),
+        Float64(abstol),
     )
 end
 

@@ -1,6 +1,6 @@
 name = "OrbitPropagationLibrary"
 uuid = "c20f9b96-66de-4231-bbc8-363008277063"
-version = "0.1.2"
+version = "0.2.0"
 authors = ["Andrew Palski"]
 
 [workspace]
@@ -13,6 +13,7 @@ LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 OrbitPropagationLibraryNRLMSIS = "13047893-382f-4339-b745-3678b5447bed"
 OrbitPropagationLibrarySOFA = "38b9e004-e2fa-4648-aa91-337faf7b69aa"
 OrdinaryDiffEqTsit5 = "b1df2697-797e-41e3-8120-5422d3b24e4a"
+OrdinaryDiffEqVerner = "79d7bb75-1356-48c1-b8c0-6832512096c2"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
@@ -24,6 +25,7 @@ LinearAlgebra = "1.11.0"
 OrbitPropagationLibraryNRLMSIS = "0.2"
 OrbitPropagationLibrarySOFA = "0.4"
 OrdinaryDiffEqTsit5 = "2"
+OrdinaryDiffEqVerner = "2.5.4"
 SparseArrays = "1.12.0"
 StaticArrays = "1"
 Test = "1.11"

@@ -115,8 +115,14 @@ function _propagate_twobody(r, v, T, t0, input::TwoBody_OplIn)
         vf[i] = v
     end
 
-    # Construct output
-    return _constructoutput(rf, vf, T, input)
+    # Construct output (build EOP table for dense ITRF/PEF output grids)
+    eop_tbl = if (input.output.frame == :ITRF || input.output.frame == :PEF) &&
+            length(T) > 4 && eltype(input.state0.epoch) === Float64
+        _build_eop_table(input.state0.epoch, T[end])
+    else
+        nothing
+    end
+    return _constructoutput(rf, vf, T, input, eop_tbl)
 end
 
 function propagate(input::Numerical_OplIn)
@@ -160,17 +166,26 @@ function _propagate_numerical(r, v, T, totalTime, input::Numerical_OplIn)
     msis_ws = input.options.drag ? getMsisWorkspace(RT) : nothing
     grav_ws = input.options.non_spherical ?
         _GravityWorkspace(RT, input.options.degree, input.options.order) : nothing
-    p = (input.state0.epoch, input.options, msis_ws, grav_ws)
+    prop_cache = _build_propagation_cache(
+        input.state0.epoch,
+        totalTime,
+        input.options,
+        input.output.frame,
+    )
+    p = (input.state0.epoch, input.options, msis_ws, grav_ws, prop_cache)
     u0 = SVector{6, RT}(r[1], r[2], r[3], v[1], v[2], v[3])
     prob = ODEProblem(force_model, u0, ode_t, p)
+    alg = input.options.solver
+    rtol = input.options.reltol
+    atol = input.options.abstol
     sol_u = if input.output.Δt > 0
-        solve(prob, Tsit5(), reltol = 1.0e-12, abstol = 1.0e-12, saveat = T).u
+        solve(prob, alg, reltol = rtol, abstol = atol, saveat = T).u
     else
         solve(
             prob,
-            Tsit5(),
-            reltol = 1.0e-12,
-            abstol = 1.0e-12,
+            alg,
+            reltol = rtol,
+            abstol = atol,
             save_everystep = false,
             save_start = false,
         ).u
@@ -186,5 +201,6 @@ function _propagate_numerical(r, v, T, totalTime, input::Numerical_OplIn)
     end
 
     # Construct output
-    return _constructoutput(rf, vf, T, input)
+    eop_tbl = prop_cache === nothing ? nothing : prop_cache.eop
+    return _constructoutput(rf, vf, T, input, eop_tbl)
 end

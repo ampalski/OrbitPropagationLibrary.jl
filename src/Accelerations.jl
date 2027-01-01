@@ -4,6 +4,7 @@ function force_model(x, p, t)
     opts = p[2]
     msis_ws = length(p) >= 3 ? p[3] : nothing
     grav_ws = length(p) >= 4 ? p[4] : nothing
+    prop_cache = length(p) >= 5 ? p[5] : nothing
     T = promote_type(Float64, eltype(x), eltype(jd0), eltype(opts), typeof(t))
     accel = zero(SVector{3, T})
     jd = _offset_jd(jd0, t)
@@ -15,22 +16,23 @@ function force_model(x, p, t)
     need_drag = opts.drag && r <= REarth + 1000.0
 
     if opts.non_spherical || need_drag
-        P = mod2j200076_matrix(jd)
-        N = tod2mod76_matrix(jd)
-        R = pef2tod76_matrix(jd)
-        W = itrf2pef76_matrix(jd)
-        Q_pef2j2000 = P * N * R
-        Q_ecef2j2000 = Q_pef2j2000 * W
+        Q_pef2j2000, W, Q_ecef2j2000 = prop_cache === nothing || prop_cache.eop === nothing ?
+            _eval_eop_exact(jd) :
+            _eval_eop(prop_cache.eop, t, jd)
         pos_ecef = Q_ecef2j2000' * pos
     end
 
     if opts.third_body_sun || opts.solar_radiation_pressure
-        r_sun = _sun_pos(jd)
+        r_sun = prop_cache === nothing || prop_cache.sun === nothing ?
+            _sun_pos(jd) :
+            _eval_ephemeris(prop_cache.sun, t, _sun_pos, jd)
         r_sc_sun = r_sun - pos
     end
 
     if opts.third_body_moon
-        r_moon = _moon_pos(jd)
+        r_moon = prop_cache === nothing || prop_cache.moon === nothing ?
+            _moon_pos(jd) :
+            _eval_ephemeris(prop_cache.moon, t, _moon_pos, jd)
         r_sc_moon = r_moon - pos
         temp1 = norm(r_sc_moon)^3
         temp2 = norm(r_moon)^3
@@ -86,23 +88,171 @@ function force_model(x, p, t)
     return vcat(vel, accel)
 end
 
+const _RX_NEG_EPSILON = Rx(-23.43929111 * pi / 180.0)
+const _EOP_TABLE_DT = 3600.0
+const _SUN_TABLE_DT = 21600.0
+const _MOON_TABLE_DT = 3600.0
+
+@inline function _Rz(angle::Real)
+    s, c = sincos(angle)
+    z = zero(c)
+    o = one(c)
+    return @SMatrix [
+         c  s  z;
+        -s  c  z;
+         z  z  o
+    ]
+end
+
+struct _EOPTable
+    jd0::JDate{Float64}
+    t0::Float64
+    inv_dt::Float64
+    M_slow::Vector{SMatrix{3, 3, Float64, 9}}
+    W::Vector{SMatrix{3, 3, Float64, 9}}
+    ut1_offset::Vector{Float64}
+end
+
+struct _EphemerisTable
+    t0::Float64
+    inv_dt::Float64
+    nodes::Vector{SVector{3, Float64}}
+end
+
+struct _PropagationCache{
+    E <: Union{Nothing, _EOPTable},
+    S <: Union{Nothing, _EphemerisTable},
+    M <: Union{Nothing, _EphemerisTable},
+}
+    eop::E
+    sun::S
+    moon::M
+end
+
+function _build_eop_table(jd0::JulianDate, total_t::Real, dt::Float64 = _EOP_TABLE_DT)
+    jd0_j = _as_jdate(jd0)
+    total_f = Float64(SciMLBase.value(total_t))
+    n_span = max(1, ceil(Int, total_f / dt))
+    t0 = -dt
+    n_nodes = n_span + 3
+    M_slow = Vector{SMatrix{3, 3, Float64, 9}}(undef, n_nodes)
+    W_vec = Vector{SMatrix{3, 3, Float64, 9}}(undef, n_nodes)
+    ut1_off = Vector{Float64}(undef, n_nodes)
+    @inbounds for i in 1:n_nodes
+        t_i = t0 + (i - 1) * dt
+        jd_i = _offset_jd(jd0_j, t_i)
+        jd_tt = convert_jd(jd_i, :TT)
+        jd_ut1 = convert_jd(jd_i, :UT1)
+        P = mod2j200076_matrix(jd_tt)
+        N = tod2mod76_matrix(jd_tt)
+        eqeq = gast(jd_ut1) - gmst(jd_ut1)
+        M_slow[i] = P * N * _Rz(-eqeq)
+        W_vec[i] = itrf2pef76_matrix(jd_i)
+        ut1_off[i] = (jd_ut1.epoch[1] - jd_i.epoch[1]) + (jd_ut1.epoch[2] - jd_i.epoch[2])
+    end
+    return _EOPTable(jd0_j, t0, 1.0 / dt, M_slow, W_vec, ut1_off)
+end
+
+@inline function _eval_eop_exact(jd::JulianDate)
+    jd_tt = convert_jd(jd, :TT)
+    jd_ut1 = convert_jd(jd, :UT1)
+    P = mod2j200076_matrix(jd_tt)
+    N = tod2mod76_matrix(jd_tt)
+    R = pef2tod76_matrix(jd_ut1)
+    W = itrf2pef76_matrix(jd)
+    Q_pef2j2000 = P * N * R
+    return Q_pef2j2000, W, Q_pef2j2000 * W
+end
+
+@inline function _eval_eop(tbl::_EOPTable, t::Real, jd::JulianDate)
+    s = (t - tbl.t0) * tbl.inv_dt
+    k = floor(Int, SciMLBase.value(s)) + 1
+    if k < 1 || k >= length(tbl.M_slow)
+        return _eval_eop_exact(jd)
+    end
+    @inbounds begin
+        off0 = tbl.ut1_offset[k]
+        off1 = tbl.ut1_offset[k + 1]
+        # Fall back to exact SOFA inside any bin spanning a leap-second discontinuity
+        if abs(off1 - off0) > 0.5 / 86400.0
+            return _eval_eop_exact(jd)
+        end
+        u = s - (k - 1)
+        om_u = one(u) - u
+        M_s = om_u * tbl.M_slow[k] + u * tbl.M_slow[k + 1]
+        W = om_u * tbl.W[k] + u * tbl.W[k + 1]
+        ut1_off = om_u * off0 + u * off1
+    end
+    jd_ut1 = JDate(SA[tbl.jd0.epoch[1], tbl.jd0.epoch[2] + t / 86400.0 + ut1_off], :UT1)
+    R_gmst = _Rz(-gmst(jd_ut1))
+    Q_pef2j2000 = M_s * R_gmst
+    return Q_pef2j2000, W, Q_pef2j2000 * W
+end
+
+function _build_ephemeris_table(fn, jd0::JulianDate, total_t::Real, dt::Float64)
+    total_f = Float64(SciMLBase.value(total_t))
+    n_span = max(1, ceil(Int, total_f / dt))
+    t0 = -2.0 * dt
+    n_nodes = n_span + 5
+    nodes = Vector{SVector{3, Float64}}(undef, n_nodes)
+    @inbounds for i in 1:n_nodes
+        t_i = t0 + (i - 1) * dt
+        nodes[i] = SVector{3, Float64}(fn(_offset_jd(jd0, t_i)))
+    end
+    return _EphemerisTable(t0, 1.0 / dt, nodes)
+end
+
+function _build_propagation_cache(
+    jd0::JulianDate,
+    total_t::Real,
+    opts::NumericalOptions,
+    out_frame::Symbol = :J2000,
+)
+    # Preserve exact derivatives if initial epoch itself carries Dual partials
+    eltype(jd0) === Float64 || return nothing
+    need_eop = opts.non_spherical || opts.drag || out_frame == :ITRF || out_frame == :PEF
+    need_sun = opts.third_body_sun || opts.solar_radiation_pressure
+    need_moon = opts.third_body_moon
+    (need_eop || need_sun || need_moon) || return nothing
+    eop_tbl = need_eop ? _build_eop_table(jd0, total_t, _EOP_TABLE_DT) : nothing
+    sun_tbl = need_sun ? _build_ephemeris_table(_sun_pos, jd0, total_t, _SUN_TABLE_DT) : nothing
+    moon_tbl = need_moon ? _build_ephemeris_table(_moon_pos, jd0, total_t, _MOON_TABLE_DT) : nothing
+    return _PropagationCache(eop_tbl, sun_tbl, moon_tbl)
+end
+
+@inline function _eval_ephemeris(tbl::_EphemerisTable, t::Real, fallback_fn, jd::JulianDate)
+    s = (t - tbl.t0) * tbl.inv_dt
+    k = floor(Int, SciMLBase.value(s)) + 1
+    nodes = tbl.nodes
+    if k < 2 || k > length(nodes) - 2
+        return fallback_fn(jd)
+    end
+    u = s - (k - 1)
+    um1 = u - 1
+    um2 = u - 2
+    up1 = u + 1
+    w0 = -u * um1 * um2 / 6
+    w1 = up1 * um1 * um2 / 2
+    w2 = -up1 * u * um2 / 2
+    w3 = up1 * u * um1 / 6
+    @inbounds return w0 * nodes[k - 1] + w1 * nodes[k] + w2 * nodes[k + 1] + w3 * nodes[k + 2]
+end
+
 #from Montenbruck & Gill's "Satellite Orbits"
 function _sun_pos(JD)
     JDTDB = convert_jd(JD, :TDB)
     AS2RAD = 2.0 * pi / 360 / 3600
-    epsilon = 23.43929111 * pi / 180.0 # Obliquity of J2000 ecliptic
     T = juliancentury(_as_jdate(JDTDB))
 
     temp = 282.94 * pi / 180
-    M = 357.5256 + 35999.049 * T
-    M *= pi / 180
-    λs = (6892 * sin(M) + 72 * sin(2 * M)) * AS2RAD
-    λs += temp + M
-    rs = 1.0e6 * (149.619 - 2.499 * cos(M) - 0.021 * cos(2 * M))
+    M = (357.5256 + 35999.049 * T) * (pi / 180)
+    sM, cM = sincos(M)
+    s2M, c2M = sincos(2 * M)
+    λs = (6892 * sM + 72 * s2M) * AS2RAD + temp + M
+    rs = 1.0e6 * (149.619 - 2.499 * cM - 0.021 * c2M)
+    sλ, cλ = sincos(λs)
 
-    pos = rs * Rx(-epsilon) * SA[cos(λs), sin(λs), zero(λs)]
-
-    return pos
+    return rs * _RX_NEG_EPSILON * SA[cλ, sλ, zero(λs)]
 end
 
 # From vallado, deprecated in favor of the above
@@ -165,7 +315,6 @@ end
 function _moon_pos(JD)
     JDTDB = convert_jd(JD, :TDB)
     T = juliancentury(_as_jdate(JDTDB))
-    epsilon = 23.43929111 * pi / 180.0 # Obliquity of J2000 ecliptic
     AS2RAD = 2.0 * pi / 360 / 3600
 
     # Mean elements of lunar orbit, units in radians
@@ -175,17 +324,28 @@ function _moon_pos(JD)
     F = pi / 180 * (93.27283 + 483202.01873 * T)
     D = pi / 180 * (297.85027 + 445267.11135 * T)
 
+    sl, cl = sincos(l)
+    s2l, c2l = sincos(2 * l)
+    s2D, c2D = sincos(2 * D)
+    sl_m_2D, cl_m_2D = sincos(l - 2 * D)
+    s2l_m_2D, c2l_m_2D = sincos(2 * l - 2 * D)
+    sl_p_lp_m_2D, cl_p_lp_m_2D = sincos(l + lp - 2 * D)
+    sl_p_2D, cl_p_2D = sincos(l + 2 * D)
+    slp_m_2D, clp_m_2D = sincos(lp - 2 * D)
+    s2F = sin(2 * F)
+    slp = sin(lp)
+
     # Moon longitude
-    λm = 22640.0 * sin(l) +
-        769 * sin(2 * l) -
-        4586 * sin(l - 2 * D) +
-        2370 * sin(2 * D) -
-        668 * sin(lp) -
-        412 * sin(2 * F) -
-        212 * sin(2 * l - 2 * D) -
-        206 * sin(l + lp - 2 * D) +
-        192 * sin(l + 2 * D) -
-        165 * sin(lp - 2D) +
+    λm = 22640.0 * sl +
+        769 * s2l -
+        4586 * sl_m_2D +
+        2370 * s2D -
+        668 * slp -
+        412 * s2F -
+        212 * s2l_m_2D -
+        206 * sl_p_lp_m_2D +
+        192 * sl_p_2D -
+        165 * slp_m_2D +
         148 * sin(l - lp) -
         125 * sin(D) -
         110 * sin(l + lp) -
@@ -194,33 +354,32 @@ function _moon_pos(JD)
     λm += L0
 
     # Moon latitude
-    temp = 412 * sin(2 * F) + 541 * sin(lp)
-    temp *= AS2RAD
+    temp = (412 * s2F + 541 * slp) * AS2RAD
     βm = 18520 * sin(F + λm - L0 + temp) -
         526 * sin(F - 2 * D) +
         44 * sin(l + F - 2 * D) -
-        31 * sin(F - l - 2D) -
+        31 * sin(F - l - 2 * D) -
         25 * sin(F - 2 * l) -
         23 * sin(lp + F - 2 * D) +
         21 * sin(F - l) +
         11 * sin(F - lp - 2 * D)
     βm *= AS2RAD
 
-    # Moon distance (in km)
+    # Moon distance (in km) — cos(2D - l) == cos(l - 2D)
     rm = 385000.0 -
-        20905 * cos(l) -
-        3699 * cos(2 * D - l) -
-        2956 * cos(2 * D) -
-        570 * cos(2 * l) +
-        246 * cos(2 * l - 2 * D) -
-        205 * cos(lp - 2 * D) -
-        171 * cos(l + 2 * D) -
-        152 * cos(l + lp - 2 * D)
+        20905 * cl -
+        3699 * cl_m_2D -
+        2956 * c2D -
+        570 * c2l +
+        246 * c2l_m_2D -
+        205 * clp_m_2D -
+        171 * cl_p_2D -
+        152 * cl_p_lp_m_2D
 
     # Position
-    pos = rm * Rx(-epsilon) * SA[cos(λm) * cos(βm), sin(λm) * cos(βm), sin(βm)]
-
-    return pos
+    sλ, cλ = sincos(λm)
+    sβ, cβ = sincos(βm)
+    return rm * _RX_NEG_EPSILON * SA[cλ * cβ, sλ * cβ, sβ]
 end
 
 function _srpaccel(r, r_sun, opts)

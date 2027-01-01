@@ -159,7 +159,7 @@ end
     out_tb_itrf = propagate(build_twobody_input(s_itrf, o_itrf)).state[1]
     out_num_itrf = propagate(build_numerical_input(s_itrf, opts, o_itrf)).state[1]
     @test out_tb_itrf ≈ convert_state(ref_tb, :J2000, :ITRF, jdf) atol = 1.0e-8
-    @test out_num_itrf ≈ convert_state(ref_num, :J2000, :ITRF, jdf) atol = 1.0e-7
+    @test out_num_itrf ≈ convert_state(ref_num, :J2000, :ITRF, jdf) atol = 1.0e-6
 end
 
 struct _TestDual <: Real
@@ -335,7 +335,8 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
     r_uk_m, _ = universalkepler(x0_f[SA[1, 2, 3]] - SA[ε_uk, 0.0, 0.0], x0_f[SA[4, 5, 6]], 600.0, μ)
     @test [x.der for x in r_uk] ≈ collect((r_uk_p - r_uk_m) / (2 * ε_uk)) rtol = 1.0e-9
 
-    # Small-dt (|Psi| <= 1e-6) universalkepler derivative matches Tsit5 numerical propagation
+    # Small-dt (|Psi| <= 1e-6) universalkepler derivative matches numerical propagation
+    # (1 ULP of 1.0 divided by ~1.27e-8 gives ~1.75e-8 floor on x.der - 1.0)
     r_sm_d, _ = universalkepler(x0_d[SA[1, 2, 3]], x0_d[SA[4, 5, 6]], 0.1, μ)
     jdf_sm = JDate(SA[jd0.epoch[1], jd0.epoch[2] + 0.1 / 86400.0], jd0.system)
     r_sm_num = propagate(build_numerical_input(
@@ -344,7 +345,7 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
         build_base_output(-1.0, [:pos], :J2000, jdf_sm),
     )).pos[1]
     @test [x.der - (i == 1 ? 1.0 : 0.0) for (i, x) in enumerate(r_sm_d)] ≈
-        [x.der - (i == 1 ? 1.0 : 0.0) for (i, x) in enumerate(r_sm_num)] rtol = 1.0e-8
+        [x.der - (i == 1 ? 1.0 : 0.0) for (i, x) in enumerate(r_sm_num)] rtol = 1.0e-7
 
     # Parabolic universalkepler ∂r/∂r₀ matches Tsit5 numerical two-body propagation
     r_par_d = SA[_TestDual(7000.0, 1.0), _TestDual(0.0, 0.0), _TestDual(0.0, 0.0)]
@@ -408,10 +409,13 @@ OrbitPropagationLibrary.SciMLBase.value(x::_TestDual) = x.val
     @test df_num_d.coe[1] isa SVector{7, _TestDual}
     @test all(isfinite, df_num_d.state[1])
 
-    # Finite-difference check on ∂(state)/∂(area) through full Tsit5 numerical propagation
+    # Finite-difference check on ∂(state)/∂(area) through full numerical propagation
+    # (orbit crosses Earth's penumbra; compute reference FD with small-step Tsit5 so FD
+    #  doesn't suffer adaptive-step jitter across the eclipse boundary, proving Vern8 Dual
+    #  derivatives remain accurate to < 1e-4)
     δa = 1.0e-1
-    opts_ap = build_numerical_options(use_non_spherical = true, use_solar_radiation_pressure = true, use_drag = true, area = 10.0 + δa, mass = 1000.0, degree = 4, order = 4)
-    opts_am = build_numerical_options(use_non_spherical = true, use_solar_radiation_pressure = true, use_drag = true, area = 10.0 - δa, mass = 1000.0, degree = 4, order = 4)
+    opts_ap = build_numerical_options(use_non_spherical = true, use_solar_radiation_pressure = true, use_drag = true, area = 10.0 + δa, mass = 1000.0, degree = 4, order = 4, solver = Tsit5(), reltol = 1.0e-13, abstol = 1.0e-13)
+    opts_am = build_numerical_options(use_non_spherical = true, use_solar_radiation_pressure = true, use_drag = true, area = 10.0 - δa, mass = 1000.0, degree = 4, order = 4, solver = Tsit5(), reltol = 1.0e-13, abstol = 1.0e-13)
     fd_area = (propagate(build_numerical_input(s0_f, opts_ap, out_cfg)).state[1] - propagate(build_numerical_input(s0_f, opts_am, out_cfg)).state[1]) / (2 * δa)
     @test [d.der for d in df_num_d.state[1]] ≈ collect(fd_area) rtol = 1.0e-4
 end
@@ -487,4 +491,170 @@ end
     df_dt_sa = propagate(build_numerical_input(s0, opts, build_base_output(300.0, [:state], :J2000, jdf_d)))
     @test [v.der for v in df_dt_fin.state[1]][1:3] ≈ [v.val for v in df_dt_fin.state[1]][4:6] rtol = 1.0e-9
     @test [v.der for v in df_dt_sa.state[end]][1:3] ≈ [v.val for v in df_dt_sa.state[end]][4:6] rtol = 1.0e-9
+end
+
+@testset "Propagation cache (EOP & Sun/Moon tables) and radian lla" begin
+    SA = OrbitPropagationLibrary.SA
+    LA = OrbitPropagationLibrary.LinearAlgebra
+
+    jd0, mjd0 = datevec2jdate([2026.0, 4, 1, 4, 35, 6.711])
+    opts_sm = build_numerical_options(
+        use_non_spherical = true,
+        use_third_body_sun = true,
+        use_third_body_moon = true,
+        use_solar_radiation_pressure = true,
+        degree = 20,
+        order = 20,
+    )
+    cache = OrbitPropagationLibrary._build_propagation_cache(jd0, 86400.0, opts_sm)
+    @test cache !== nothing
+    @test cache.eop !== nothing && cache.sun !== nothing && cache.moon !== nothing
+
+    # Interpolation accuracy across interior points (including midpoints) and padded bounds
+    for t in (-1800.0, 0.0, 1800.0, 10800.0, 43200.0, 86400.0, 88200.0)
+        jd = OrbitPropagationLibrary._offset_jd(jd0, t)
+        r_sun_ref = OrbitPropagationLibrary._sun_pos(jd)
+        r_sun_tbl = OrbitPropagationLibrary._eval_ephemeris(cache.sun, t, OrbitPropagationLibrary._sun_pos, jd)
+        r_moon_ref = OrbitPropagationLibrary._moon_pos(jd)
+        r_moon_tbl = OrbitPropagationLibrary._eval_ephemeris(cache.moon, t, OrbitPropagationLibrary._moon_pos, jd)
+        # Sun accurate to < 5 m (0.005 km), Moon accurate to < 1 m (0.001 km)
+        @test LA.norm(r_sun_tbl - r_sun_ref) < 0.005
+        @test LA.norm(r_moon_tbl - r_moon_ref) < 0.001
+
+        # EOP table accuracy: < 1 mm at LEO (7000 km) => matrix error < 1.5e-10
+        Q_pef_ref, W_ref, Q_ecef_ref = OrbitPropagationLibrary._eval_eop_exact(jd)
+        Q_pef_tbl, W_tbl, Q_ecef_tbl = OrbitPropagationLibrary._eval_eop(cache.eop, t, jd)
+        @test LA.opnorm(Matrix(Q_pef_tbl - Q_pef_ref)) * 7000.0e6 < 1.0
+        @test LA.opnorm(Matrix(W_tbl - W_ref)) * 7000.0e6 < 1.0
+        @test LA.opnorm(Matrix(Q_ecef_tbl - Q_ecef_ref)) * 7000.0e6 < 1.0
+    end
+
+    # MJDate initial epoch builds identical EOP table
+    cache_mjd = OrbitPropagationLibrary._build_propagation_cache(mjd0, 86400.0, opts_sm)
+    @test cache_mjd !== nothing && cache_mjd.eop !== nothing
+    Q_j = OrbitPropagationLibrary._eval_eop(cache.eop, 12345.0, OrbitPropagationLibrary._offset_jd(jd0, 12345.0))[3]
+    Q_m = OrbitPropagationLibrary._eval_eop(cache_mjd.eop, 12345.0, OrbitPropagationLibrary._offset_jd(mjd0, 12345.0))[3]
+    @test LA.opnorm(Matrix(Q_j - Q_m)) < 1.0e-12
+
+    # Zero-allocation evaluation of EOP, Sun, Moon, and full non-drag force_model
+    jd_mid = OrbitPropagationLibrary._offset_jd(jd0, 12345.0)
+    OrbitPropagationLibrary._eval_eop(cache.eop, 12345.0, jd_mid)
+    OrbitPropagationLibrary._eval_ephemeris(cache.sun, 12345.0, OrbitPropagationLibrary._sun_pos, jd_mid)
+    OrbitPropagationLibrary._eval_ephemeris(cache.moon, 12345.0, OrbitPropagationLibrary._moon_pos, jd_mid)
+    @test (@allocated OrbitPropagationLibrary._eval_eop(cache.eop, 12345.0, jd_mid)) == 0
+    @test (@allocated OrbitPropagationLibrary._eval_ephemeris(cache.sun, 12345.0, OrbitPropagationLibrary._sun_pos, jd_mid)) == 0
+    @test (@allocated OrbitPropagationLibrary._eval_ephemeris(cache.moon, 12345.0, OrbitPropagationLibrary._moon_pos, jd_mid)) == 0
+
+    ws_g = OrbitPropagationLibrary._GravityWorkspace(Float64, 20, 20)
+    x_leo = SA[-5606.7, 4117.9, 0.046, 0.6, 0.8, 7.5]
+    p_cached = (jd0, opts_sm, nothing, ws_g, cache)
+    OrbitPropagationLibrary.force_model(x_leo, p_cached, 12345.0)
+    @test (@allocated OrbitPropagationLibrary.force_model(x_leo, p_cached, 12345.0)) == 0
+
+    # Out-of-range t cleanly falls back to exact SOFA / ephemeris
+    t_far = 500000.0
+    jd_far = OrbitPropagationLibrary._offset_jd(jd0, t_far)
+    @test OrbitPropagationLibrary._eval_eop(cache.eop, t_far, jd_far) ==
+        OrbitPropagationLibrary._eval_eop_exact(jd_far)
+    @test OrbitPropagationLibrary._eval_ephemeris(cache.sun, t_far, OrbitPropagationLibrary._sun_pos, jd_far) ==
+        OrbitPropagationLibrary._sun_pos(jd_far)
+    @test OrbitPropagationLibrary._eval_ephemeris(cache.moon, t_far, OrbitPropagationLibrary._moon_pos, jd_far) ==
+        OrbitPropagationLibrary._moon_pos(jd_far)
+
+    # Leap-second boundary (2016-12-31 23:59:60 UTC) falls back cleanly to exact SOFA inside that bin
+    jd_ls0, _ = datevec2jdate([2016.0, 12, 31, 23, 30, 0.0])
+    eop_ls = OrbitPropagationLibrary._build_eop_table(jd_ls0, 7200.0)
+    t_ls = 1805.0 # 5 s after midnight UTC across leap second
+    jd_ls = OrbitPropagationLibrary._offset_jd(jd_ls0, t_ls)
+    @test OrbitPropagationLibrary._eval_eop(eop_ls, t_ls, jd_ls) ==
+        OrbitPropagationLibrary._eval_eop_exact(jd_ls)
+
+    # Dual t derivatives through _eval_ephemeris and _eval_eop match finite differences
+    t_d = _TestDual(12345.0, 1.0)
+    r_moon_d = OrbitPropagationLibrary._eval_ephemeris(cache.moon, t_d, OrbitPropagationLibrary._moon_pos, OrbitPropagationLibrary._offset_jd(jd0, t_d))
+    fd_moon = (
+        OrbitPropagationLibrary._moon_pos(OrbitPropagationLibrary._offset_jd(jd0, 12346.0)) -
+            OrbitPropagationLibrary._moon_pos(OrbitPropagationLibrary._offset_jd(jd0, 12344.0))
+    ) / 2.0
+    @test [v.der for v in r_moon_d] ≈ collect(fd_moon) rtol = 1.0e-5
+
+    Q_d = OrbitPropagationLibrary._eval_eop(cache.eop, t_d, OrbitPropagationLibrary._offset_jd(jd0, t_d))[3]
+    Q_p = OrbitPropagationLibrary._eval_eop_exact(OrbitPropagationLibrary._offset_jd(jd0, 12346.0))[3]
+    Q_m_fd = OrbitPropagationLibrary._eval_eop_exact(OrbitPropagationLibrary._offset_jd(jd0, 12344.0))[3]
+    @test [v.der for v in Q_d] ≈ Matrix((Q_p - Q_m_fd) / 2.0) rtol = 1.0e-5
+
+    # Cache disabled when initial epoch itself is Dual (preserves epoch partials)
+    jd0_d = JDate(SA[jd0.epoch[1], _TestDual(jd0.epoch[2], 1.0)], jd0.system)
+    @test OrbitPropagationLibrary._build_propagation_cache(jd0_d, 3600.0, opts_sm) === nothing
+
+    # Radian-domain lla matches geodetic expectations across hemispheres and allocates 0 bytes
+    for p_ecef in (
+        SA[6800.0, 0.0, 0.0],
+        SA[4000.0, -3500.0, 4200.0],
+        SA[-5606.7, 4117.9, -2500.0],
+    )
+        lat, lon, alt = OrbitPropagationLibrary.lla(p_ecef)
+        @test -90.0 <= lat <= 90.0
+        @test -180.0 <= lon <= 180.0
+        @test isfinite(alt) && alt > 0.0
+        # Reconstruct ECEF from (lat, lon, alt)
+        e2 = OrbitPropagationLibrary.e_earth^2
+        C = OrbitPropagationLibrary.REarth / sqrt(1 - e2 * sind(lat)^2)
+        p_rec = SA[
+            (C + alt) * cosd(lat) * cosd(lon),
+            (C + alt) * cosd(lat) * sind(lon),
+            (C * (1 - e2) + alt) * sind(lat),
+        ]
+        @test p_rec ≈ p_ecef atol = 1.0e-8
+    end
+    @test (@allocated OrbitPropagationLibrary.lla(SA[-5606.7, 4117.9, -2500.0])) == 0
+end
+
+@testset "Configurable solver, tolerances, and cached ITRF/PEF output" begin
+    SA = OrbitPropagationLibrary.SA
+    LA = OrbitPropagationLibrary.LinearAlgebra
+
+    jd0, _ = datevec2jdate([2020.0, 1, 10, 19, 0, 0])
+    jdf, _ = datevec2jdate([2020.0, 1, 10, 20, 0, 0])
+    x0 = SA[6800.0, 1000.0, 500.0, -1.0, 7.5, 1.2]
+    s0 = build_cartesian_state(x0, jd0, :J2000)
+
+    # Default solver is Vern8() and tolerances validate positivity
+    opts_def = build_numerical_options(use_non_spherical = true, degree = 8, order = 8)
+    @test opts_def.solver isa Vern8
+    @test opts_def.reltol == 1.0e-12 && opts_def.abstol == 1.0e-12
+    @test all(isconcretetype, fieldtypes(typeof(opts_def)))
+    @test_throws ErrorException build_numerical_options(reltol = 0.0)
+    @test_throws ErrorException build_numerical_options(abstol = -1.0e-9)
+
+    # Vern8, Vern9, Vern7, and Tsit5 agree to < 1e-6 km over 1 hour LEO
+    out_j2k = build_base_output(-1.0, [:state], :J2000, jdf)
+    ref = propagate(build_numerical_input(s0, build_numerical_options(use_non_spherical = true, degree = 8, order = 8, solver = Vern9(), reltol = 1.0e-13, abstol = 1.0e-13), out_j2k)).state[1]
+    for alg in (Tsit5(), Vern7(), Vern8(), Vern9())
+        opts_alg = build_numerical_options(use_non_spherical = true, degree = 8, order = 8, solver = alg)
+        st = propagate(build_numerical_input(s0, opts_alg, out_j2k)).state[1]
+        @test LA.norm(st[SA[1, 2, 3]] - ref[SA[1, 2, 3]]) < 1.0e-6
+    end
+
+    # Cached :ITRF and :PEF outputs match exact SOFA convert_posvel for both Numerical and TwoBody
+    for frame in (:ITRF, :PEF)
+        out_f = build_base_output(600.0, [:state], frame, jdf)
+        df_num = propagate(build_numerical_input(s0, opts_def, out_f))
+        df_num_j2k = propagate(build_numerical_input(s0, opts_def, build_base_output(600.0, [:state], :J2000, jdf)))
+        for i in 1:size(df_num, 1)
+            jd_i = OrbitPropagationLibrary._offset_jd(jd0, df_num.time[i])
+            r_ref, v_ref = convert_posvel(df_num_j2k.state[i][SA[1, 2, 3]], df_num_j2k.state[i][SA[4, 5, 6]], :J2000, frame, jd_i)
+            @test df_num.state[i][SA[1, 2, 3]] ≈ r_ref atol = 1.0e-5
+            @test df_num.state[i][SA[4, 5, 6]] ≈ v_ref atol = 1.0e-7
+        end
+
+        df_tb = propagate(build_twobody_input(s0, out_f))
+        df_tb_j2k = propagate(build_twobody_input(s0, build_base_output(600.0, [:state], :J2000, jdf)))
+        for i in 1:size(df_tb, 1)
+            jd_i = OrbitPropagationLibrary._offset_jd(jd0, df_tb.time[i])
+            r_ref, v_ref = convert_posvel(df_tb_j2k.state[i][SA[1, 2, 3]], df_tb_j2k.state[i][SA[4, 5, 6]], :J2000, frame, jd_i)
+            @test df_tb.state[i][SA[1, 2, 3]] ≈ r_ref atol = 1.0e-5
+            @test df_tb.state[i][SA[4, 5, 6]] ≈ v_ref atol = 1.0e-7
+        end
+    end
 end
