@@ -138,7 +138,9 @@ end
 
 function _validate_stm_frames(state0::InitialState, output::OplOut)
     if :stm in output.outputs && (state0.frame != :J2000 || output.frame != :J2000)
-        error("STM output (:stm) requires both initial state and output frames to be :J2000.")
+        error(
+            "STM output (:stm) requires both initial state and output frames to be :J2000.",
+        )
     end
     return nothing
 end
